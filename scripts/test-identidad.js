@@ -11,20 +11,21 @@
 //   1. Registro de CLIENTE sin empresa; huerfano sin acceso a la PyME (403).
 //   2. Crear PyME: ok, sin nombre, CUIT formato / digito, CUIT repetido,
 //      CONDUCTOR, usuario que ya tiene PyME.
-//   3. Invitaciones: permisos por tipo, el codigo aparece UNA vez, en la base
-//      solo queda el hash, revocar.
+//   3. Invitaciones: permisos por tipo (MIEMBRO = dueño, CHOFER = CHOFERES), el
+//      codigo aparece UNA vez, en la base solo queda el hash, revocar.
 //   4. Canje: ok (con minusculas y espacios); reusado / vencido / revocado /
 //      inexistente / tipo cruzado -> respuesta IDENTICA; ya tiene PyME -> su
 //      error explicito y el codigo no se consume.
-//   5. Editar la PyME: responsable ok, miembro 403, CUIT repetido / invalido.
+//   5. Editar la PyME: dueño ok, miembro 403, CUIT repetido / invalido.
 //   6. Choferes: vinculado a dos PyMEs, ninguna ve el vinculo de la otra,
 //      desvincular desde los dos lados, volver a vincular.
-//   7. Roles: promover, degradar, eliminar, irse; ultimo responsable 409 en los
-//      tres caminos; volver a entrar a la misma PyME.
+//   7. Dueño: miembros (contacto solo el dueño), transferir, el dueño no se va
+//      ni se elimina (409), eliminar, irse; volver a entrar a la misma PyME.
+//      (La matriz de permisos y el resto de la propiedad: test-permisos.js.)
 //   8. Perfil (/me): CLIENTE con PyME, huerfano, CONDUCTOR con lista.
 //   9. Concurrencia: el mismo codigo canjeado por dos usuarios a la vez.
-//  10. Concurrencia: los dos unicos responsables degradandose / yendose /
-//      eliminandose a la vez.
+//  10. Concurrencia: transferir la propiedad mientras el destino se va, y
+//      mientras el dueño lo elimina: siempre exactamente un dueño activo.
 //  11. Concurrencia: un usuario con dos codigos MIEMBRO a la vez, y creando una
 //      PyME mientras canjea.
 //  12. Rate limit (server propio, max 3): por usuario y por IP -> 429.
@@ -177,16 +178,21 @@ async function crearOrgOk(u, nombre, cuit) {
   orgsCreadas.add(r.data.id_organizacion);
   return r.data;
 }
-const invitar = (u, idOrg, tipo) => api('POST', `/api/organizaciones/${idOrg}/invitaciones`, { tipo }, u.token);
-async function invitarOk(u, idOrg, tipo) {
-  const r = await invitar(u, idOrg, tipo);
+const invitar = (u, idOrg, tipo, permisos) =>
+  api('POST', `/api/organizaciones/${idOrg}/invitaciones`, { tipo, ...(permisos ? { permisos } : {}) }, u.token);
+async function invitarOk(u, idOrg, tipo, permisos) {
+  const r = await invitar(u, idOrg, tipo, permisos);
   if (r.status !== 201) throw new Error(`invitar ${tipo} en ${idOrg} fallo: ${r2s(r)}`);
   return r.data;
 }
 const canjear = (u, codigo, base) => api('POST', '/api/invitaciones/canjear', { codigo }, u.token, base);
 const me = (u) => api('GET', '/api/auth/me', null, u.token);
-const setRol = (actor, idOrg, idUsuario, rol) =>
-  api('PUT', `/api/organizaciones/${idOrg}/miembros/${idUsuario}/rol`, { rol }, actor.token);
+const setPermisos = (actor, idOrg, idUsuario, permisos) =>
+  api('PUT', `/api/organizaciones/${idOrg}/miembros/${idUsuario}/permisos`, { permisos }, actor.token);
+const transferir = (actor, idOrg, idUsuario) =>
+  api('POST', `/api/organizaciones/${idOrg}/transferir`, { id_usuario: idUsuario }, actor.token);
+const duenoDe = async (id_organizacion) =>
+  (await prisma.organizacion.findUnique({ where: { id_organizacion }, select: { id_dueno: true } })).id_dueno;
 const eliminar = (actor, idOrg, idUsuario) => api('DELETE', `/api/organizaciones/${idOrg}/miembros/${idUsuario}`, null, actor.token);
 const salir = (u, idOrg) => api('POST', `/api/organizaciones/${idOrg}/salir`, null, u.token);
 
@@ -194,15 +200,14 @@ const responsablesActivos = (id_organizacion) =>
   prisma.miembroOrganizacion.count({ where: { id_organizacion, activo: true, rol: 'RESPONSABLE' } });
 const membresiasActivas = (id_usuario) => prisma.miembroOrganizacion.count({ where: { id_usuario, activo: true } });
 
-// Entra a la PyME con un codigo nuevo de MIEMBRO y, si se pide, queda responsable.
-async function sumarMiembro(responsable, idOrg, u, comoResponsable = false) {
-  const inv = await invitarOk(responsable, idOrg, 'MIEMBRO');
+// Entra a la PyME con un codigo nuevo de MIEMBRO (con los permisos pedidos).
+// Por defecto con CHOFERES ademas del default: los casos de choferes los usa un
+// miembro que no es el dueño.
+const PERMISOS_MIEMBRO_TEST = ['VER_VIAJES', 'ANALYTICS', 'CHOFERES'];
+async function sumarMiembro(dueno, idOrg, u, permisos = PERMISOS_MIEMBRO_TEST) {
+  const inv = await invitarOk(dueno, idOrg, 'MIEMBRO', permisos);
   const r = await canjear(u, inv.codigo);
   if (r.status !== 200) throw new Error(`sumarMiembro fallo: ${r2s(r)}`);
-  if (comoResponsable) {
-    const p = await setRol(responsable, idOrg, u.id_usuario, 'RESPONSABLE');
-    if (p.status !== 200) throw new Error(`promover fallo: ${r2s(p)}`);
-  }
 }
 
 const statuses = (rs) => rs.map((r) => r.status).sort((a, b) => a - b).join(',');
@@ -297,7 +302,7 @@ async function casosPrincipales(ctx) {
     const crear = await invitar(C1, A, 'MIEMBRO');
     invMiembroA = crear.data;
     paso(
-      'CASO 3a: el responsable crea una de MIEMBRO → 201 con codigo XXXXX-XXXXX',
+      'CASO 3a: el dueño crea una de MIEMBRO → 201 con codigo XXXXX-XXXXX',
       crear.status === 201 && /^[A-Z2-9]{5}-[A-Z2-9]{5}$/.test(crear.data.codigo ?? ''),
       r2s(crear)
     );
@@ -326,14 +331,25 @@ async function casosPrincipales(ctx) {
     );
 
     const noPuede = await invitar(C2, A, 'MIEMBRO');
-    paso('CASO 3d: un MIEMBRO no puede crear invitaciones de MIEMBRO → 403', noPuede.status === 403, r2s(noPuede));
+    paso(
+      'CASO 3d: un MIEMBRO no puede crear invitaciones de MIEMBRO → 403 "Solo el dueño"',
+      noPuede.status === 403 && noPuede.data.error === 'Solo el dueño de la PyME puede hacer esto',
+      r2s(noPuede)
+    );
+    const sinPermiso = await invitar(C2, A, 'CHOFER');
+    paso(
+      'CASO 3e: un MIEMBRO sin CHOFERES no crea de CHOFER → 403',
+      sinPermiso.status === 403 && /gestionar los choferes/.test(sinPermiso.data.error),
+      r2s(sinPermiso)
+    );
+    await setPermisos(C1, A, C2.id_usuario, PERMISOS_MIEMBRO_TEST);
     const chofer = await invitar(C2, A, 'CHOFER');
-    paso('CASO 3e: un MIEMBRO si crea de CHOFER → 201', chofer.status === 201 && chofer.data.tipo === 'CHOFER', r2s(chofer));
+    paso('CASO 3e2: con CHOFERES si crea de CHOFER → 201', chofer.status === 201 && chofer.data.tipo === 'CHOFER', r2s(chofer));
     const invM2 = await invitarOk(C1, A, 'MIEMBRO');
     const revM = await api('DELETE', `/api/organizaciones/${A}/invitaciones/${invM2.id_invitacion}`, null, C2.token);
-    paso('CASO 3f: un MIEMBRO no puede revocar una de MIEMBRO → 403', revM.status === 403, r2s(revM));
+    paso('CASO 3f: un MIEMBRO (aun con CHOFERES) no puede revocar una de MIEMBRO → 403', revM.status === 403, r2s(revM));
     const revC = await api('DELETE', `/api/organizaciones/${A}/invitaciones/${chofer.data.id_invitacion}`, null, C2.token);
-    paso('CASO 3g: un MIEMBRO si revoca una de CHOFER → 200', revC.status === 200, r2s(revC));
+    paso('CASO 3g: un MIEMBRO con CHOFERES revoca una de CHOFER → 200', revC.status === 200, r2s(revC));
     const revOtra = await api('DELETE', `/api/organizaciones/${A}/invitaciones/${chofer.data.id_invitacion}`, null, C2.token);
     paso('CASO 3h: revocar una que ya no esta pendiente → 409', revOtra.status === 409, r2s(revOtra));
 
@@ -382,12 +398,12 @@ async function casosPrincipales(ctx) {
     titulo('CASO 5: editar la PyME');
     const ok = await api('PUT', `/api/organizaciones/${A}`, { nombre: `PyME A editada ${S}`, razon_social: 'A Editada SA', direccion: null }, C1.token);
     paso(
-      'CASO 5a: el responsable edita → 200',
+      'CASO 5a: el dueño edita → 200',
       ok.status === 200 && ok.data.nombre === `PyME A editada ${S}` && ok.data.razon_social === 'A Editada SA' && ok.data.direccion === null,
       r2s(ok)
     );
     const miembro = await api('PUT', `/api/organizaciones/${A}`, { nombre: 'hack' }, C2.token);
-    paso('CASO 5b: un miembro no puede editar → 403', miembro.status === 403, r2s(miembro));
+    paso('CASO 5b: un miembro no puede editar → 403 "Solo el dueño"', miembro.status === 403 && miembro.data.error === 'Solo el dueño de la PyME puede hacer esto', r2s(miembro));
     const repetido = await api('PUT', `/api/organizaciones/${A}`, { cuit: conGuiones(cuitB) }, C1.token);
     paso('CASO 5c: CUIT de otra PyME → 409', repetido.status === 409, r2s(repetido));
     const invalido = await api('PUT', `/api/organizaciones/${A}`, { cuit: cuitDigitoMalo(cuitA) }, C1.token);
@@ -407,7 +423,7 @@ async function casosPrincipales(ctx) {
     }, K1.token);
     if (veh.status !== 201) throw new Error(`vehiculo K1 fallo: ${r2s(veh)}`);
 
-    const invA = await invitarOk(C2, A, 'CHOFER'); // un MIEMBRO invita choferes
+    const invA = await invitarOk(C2, A, 'CHOFER'); // un MIEMBRO con CHOFERES invita choferes
     const invB = await invitarOk(C4, B, 'CHOFER');
     const enA = await canjear(K1, invA.codigo);
     const enB = await canjear(K1, invB.codigo);
@@ -445,12 +461,12 @@ async function casosPrincipales(ctx) {
     const ajena = await api('GET', `/api/organizaciones/${B}/choferes`, null, C1.token);
     paso('CASO 6f: un miembro de A no puede listar los choferes de B → 403', ajena.status === 403, r2s(ajena));
 
-    // Desvincular desde la PyME (lo hace un MIEMBRO, no hace falta responsable).
+    // Desvincular desde la PyME (lo hace un MIEMBRO con CHOFERES, no el dueño).
     const desdePyme = await api('DELETE', `/api/organizaciones/${A}/choferes/${K1.id_conductor}`, null, C2.token);
     const listaA2 = await api('GET', `/api/organizaciones/${A}/choferes`, null, C1.token);
     const mias2 = await api('GET', '/api/choferes/mis-organizaciones', null, K1.token);
     paso(
-      'CASO 6g: desvincular desde la PyME (miembro) → 200; A ya no lo ve; el chofer solo ve B',
+      'CASO 6g: desvincular desde la PyME (miembro con CHOFERES) → 200; A ya no lo ve; el chofer solo ve B',
       desdePyme.status === 200 && !listaA2.data.some((c) => c.id_conductor === K1.id_conductor) && mias2.data.length === 1 && mias2.data[0].id_organizacion === B,
       `${r2s(desdePyme)} | mias=${JSON.stringify(mias2.data)}`
     );
@@ -486,36 +502,46 @@ async function casosPrincipales(ctx) {
 
   // CASO 7 -------------------------------------------------------------------
   if (correr(7)) {
-    titulo('CASO 7: roles, bajas y volver a entrar');
-    // Estado de partida en A: C1 RESPONSABLE (unico), C2 MIEMBRO.
-    const promover = await setRol(C1, A, C2.id_usuario, 'RESPONSABLE');
-    paso('CASO 7a: el responsable promueve a un miembro → 200', promover.status === 200 && promover.data.rol === 'RESPONSABLE', r2s(promover));
-    const degradar = await setRol(C2, A, C1.id_usuario, 'MIEMBRO');
-    paso('CASO 7b: un responsable degrada a otro → 200', degradar.status === 200 && degradar.data.rol === 'MIEMBRO', r2s(degradar));
-    const yaNoPuede = await setRol(C1, A, C1.id_usuario, 'RESPONSABLE');
-    paso('CASO 7c: el degradado ya no puede cambiar roles → 403', yaNoPuede.status === 403, r2s(yaNoPuede));
+    titulo('CASO 7: dueño, bajas y volver a entrar');
+    // Estado de partida en A: C1 dueño, C2 MIEMBRO.
+    const lista = await api('GET', `/api/organizaciones/${A}/miembros`, null, C1.token);
+    const listaC2 = await api('GET', `/api/organizaciones/${A}/miembros`, null, C2.token);
+    const fC1 = lista.data?.find?.((m) => m.id_usuario === C1.id_usuario);
+    paso(
+      'CASO 7a: miembros → es_dueno / permisos; email y telefono SOLO para el dueño',
+      lista.status === 200 && fC1?.es_dueno === true && fC1.rol === 'RESPONSABLE' && typeof fC1.email === 'string' &&
+        listaC2.status === 200 && listaC2.data.every((m) => !('email' in m) && !('telefono' in m)),
+      r2s(listaC2)
+    );
+    const rolVieja = await setPermisos(C2, A, C1.id_usuario, []);
+    paso('CASO 7b: un miembro no cambia permisos → 403 "Solo el dueño"', rolVieja.status === 403, r2s(rolVieja));
+    const viejaRuta = await api('PUT', `/api/organizaciones/${A}/miembros/${C2.id_usuario}/rol`, { rol: 'RESPONSABLE' }, C1.token);
+    paso('CASO 7c: la ruta de rol ya no existe → 404', viejaRuta.status === 404, r2s(viejaRuta));
 
-    // C2 es ahora el UNICO responsable.
-    const autoDegradar = await setRol(C2, A, C2.id_usuario, 'MIEMBRO');
+    const tr = await transferir(C1, A, C2.id_usuario);
+    paso('CASO 7d: el dueño transfiere a un miembro → 200', tr.status === 200 && tr.data.id_dueno === C2.id_usuario, r2s(tr));
     const irse = await salir(C2, A);
     const autoEliminar = await eliminar(C2, A, C2.id_usuario);
     paso(
-      'CASO 7d: el ultimo responsable → 409 al degradarse, al irse y al eliminarse',
-      autoDegradar.status === 409 && irse.status === 409 && autoEliminar.status === 409,
-      `${autoDegradar.status} ${irse.status} ${autoEliminar.status} — ${autoDegradar.data.error}`
+      'CASO 7e: el dueño (nuevo) → 409 al irse y al eliminarse',
+      irse.status === 409 && autoEliminar.status === 409 && /transferí la propiedad/.test(irse.data.error),
+      `${irse.status} ${autoEliminar.status} — ${irse.data.error}`
     );
-    paso('CASO 7e: y sigue habiendo exactamente un responsable', (await responsablesActivos(A)) === 1, '');
-
-    await setRol(C2, A, C1.id_usuario, 'RESPONSABLE');
-    await setRol(C1, A, C2.id_usuario, 'MIEMBRO');
-    // Ahora: C1 RESPONSABLE, C2 MIEMBRO.
+    paso(
+      'CASO 7f: un solo dueño y un solo RESPONSABLE (coherencia para el codigo viejo)',
+      (await duenoDe(A)) === C2.id_usuario && (await responsablesActivos(A)) === 1,
+      ''
+    );
+    const devuelta = await transferir(C2, A, C1.id_usuario);
+    if (devuelta.status !== 200) throw new Error(`devolver la propiedad fallo: ${r2s(devuelta)}`);
+    // Ahora: C1 dueño, C2 MIEMBRO (con todos los permisos, por haber sido dueño).
     const miembroElimina = await eliminar(C2, A, C1.id_usuario);
-    paso('CASO 7f: un miembro no puede eliminar → 403', miembroElimina.status === 403, r2s(miembroElimina));
+    paso('CASO 7f2: un miembro no puede eliminar → 403', miembroElimina.status === 403, r2s(miembroElimina));
     const elim = await eliminar(C1, A, C2.id_usuario);
     const meElim = await me(C2);
     const verElim = await api('GET', `/api/organizaciones/${A}`, null, C2.token);
     paso(
-      'CASO 7g: el responsable elimina a un miembro → 200; el eliminado queda huerfano y sin acceso',
+      'CASO 7g: el dueño elimina a un miembro → 200; el eliminado queda huerfano y sin acceso',
       elim.status === 200 && meElim.data.organizacion === null && verElim.status === 403,
       `${r2s(elim)} | /me.organizacion=${JSON.stringify(meElim.data.organizacion)} | ver=${verElim.status}`
     );
@@ -531,7 +557,7 @@ async function casosPrincipales(ctx) {
     });
     const motivos = filas.map((f) => `${f.activo ? 'ACTIVA' : f.motivo_baja}`).join(',');
     paso(
-      'CASO 7j: cada paso por la PyME es una fila (ELIMINADO por el responsable, SE_FUE, activa)',
+      'CASO 7j: cada paso por la PyME es una fila (ELIMINADO por el dueño, SE_FUE, activa)',
       filas.length === 3 &&
         filas[0].motivo_baja === 'ELIMINADO' &&
         filas[0].baja_por_id_usuario === C1.id_usuario &&
@@ -549,8 +575,9 @@ async function casosPrincipales(ctx) {
     const conPyme = await me(C1);
     const o = conPyme.data.organizacion;
     paso(
-      'CASO 8a: CLIENTE con PyME → organizacion { id, nombre, estado, rol } + campos de siempre',
+      'CASO 8a: CLIENTE con PyME → organizacion { id, nombre, estado, rol, es_dueno, mis_permisos } + campos de siempre',
       conPyme.status === 200 && o?.id_organizacion === A && typeof o.nombre === 'string' && o.estado === 'TRIAL' && o.rol === 'RESPONSABLE' &&
+        o.es_dueno === true && o.mis_permisos?.length === 4 &&
         conPyme.data.email === C1.email && conPyme.data.rol === 'CLIENTE',
       r2s(conPyme)
     );
@@ -601,54 +628,62 @@ async function casosConcurrencia(ctx) {
 
   // CASO 10 ------------------------------------------------------------------
   if (correr(10)) {
-    titulo(`CASO 10: los dos unicos responsables a la vez (${RONDAS} rondas por variante)`);
+    titulo(`CASO 10: transferir la propiedad en carrera (${RONDAS} rondas por variante)`);
     const [X, Y] = await nuevosUsuarios('cliente', 'Resp', 2);
     const D = (await crearOrgOk(X, `PyME D ${S}`, cuitValido(10))).id_organizacion;
-    await sumarMiembro(X, D, Y, true);
+    await sumarMiembro(X, D, Y);
+    // Un dueño ACTIVO y un solo RESPONSABLE, pase lo que pase.
+    const unDueno = async () => {
+      const id = await duenoDe(D);
+      const activo = await prisma.miembroOrganizacion.count({ where: { id_organizacion: D, id_usuario: id, activo: true } });
+      return activo === 1 && (await responsablesActivos(D)) === 1;
+    };
 
-    // Variante 1: los dos se degradan a si mismos.
+    // Variante 1: X le transfiere a Y mientras Y se va. O gana la transferencia
+    // (Y es dueño y su irse da 409) o gana el irse (la transferencia da 404).
     let ok1 = true;
     const det1 = [];
     for (let r = 0; r < RONDAS; r++) {
-      const rs = await Promise.all([setRol(X, D, X.id_usuario, 'MIEMBRO'), setRol(Y, D, Y.id_usuario, 'MIEMBRO')]);
-      const resp = await responsablesActivos(D);
-      ok1 &&= statuses(rs) === '200,409' && resp === 1;
-      det1.push(`r${r + 1}:${statuses(rs)}/resp=${resp}`);
-      // Restaurar: el que quedo responsable promueve al otro.
-      const quedo = rs[0].status === 200 ? Y : X;
-      const otro = quedo === X ? Y : X;
-      await setRol(quedo, D, otro.id_usuario, 'RESPONSABLE');
+      // El irse sale con un desfasaje distinto por ronda para caer a veces antes
+      // y a veces despues de la transferencia (si no, casi siempre gana uno).
+      const rs = await Promise.all([transferir(X, D, Y.id_usuario), esperar(r * 60).then(() => salir(Y, D))]);
+      const s = `${rs[0].status},${rs[1].status}`;
+      const bien1 = ['200,409', '404,200'].includes(s) && (await unDueno());
+      ok1 &&= bien1;
+      det1.push(`r${r + 1}:${s}`);
+      // Sin el guard (protocolo de reversion) queda un dueño que se fue: no se
+      // puede restaurar, se corta la variante y el paso sale en rojo.
+      if (!bien1) break;
+      // Restaurar: X dueño, Y miembro.
+      if (rs[0].status === 200) {
+        const back = await transferir(Y, D, X.id_usuario);
+        if (back.status !== 200) throw new Error(`restaurar 10a: ${r2s(back)}`);
+      } else {
+        await sumarMiembro(X, D, Y);
+      }
     }
-    paso('CASO 10a: degradarse a la vez → uno 200, otro 409, queda un responsable', ok1, det1.join(' '));
+    paso('CASO 10a: transferir mientras el destino se va → nunca un dueño que se fue', ok1, det1.join(' '));
 
-    // Variante 2: los dos se van a la vez.
+    // Variante 2: X le transfiere a Y y a la vez lo elimina. O gana la
+    // transferencia (eliminar da 409 si ya estaba adentro de su tx, o 403 si el
+    // middleware ya leyo a Y como dueño) o gana eliminar (la transferencia da 404).
     let ok2 = true;
     const det2 = [];
     for (let r = 0; r < RONDAS; r++) {
-      const rs = await Promise.all([salir(X, D), salir(Y, D)]);
-      const resp = await responsablesActivos(D);
-      ok2 &&= statuses(rs) === '200,409' && resp === 1;
-      det2.push(`r${r + 1}:${statuses(rs)}/resp=${resp}`);
-      const quedo = rs[0].status === 200 ? Y : X;
-      const seFue = quedo === X ? Y : X;
-      await sumarMiembro(quedo, D, seFue, true);
+      const rs = await Promise.all([transferir(X, D, Y.id_usuario), esperar(r * 60).then(() => eliminar(X, D, Y.id_usuario))]);
+      const s = `${rs[0].status},${rs[1].status}`;
+      const bien2 = ['200,409', '200,403', '404,200'].includes(s) && (await unDueno());
+      ok2 &&= bien2;
+      det2.push(`r${r + 1}:${s}`);
+      if (!bien2) break;
+      if (rs[0].status === 200) {
+        const back = await transferir(Y, D, X.id_usuario);
+        if (back.status !== 200) throw new Error(`restaurar 10b: ${r2s(back)}`);
+      } else {
+        await sumarMiembro(X, D, Y);
+      }
     }
-    paso('CASO 10b: irse a la vez → uno 200, otro 409, queda un responsable', ok2, det2.join(' '));
-
-    // Variante 3: cada uno elimina al otro a la vez. El segundo ya no es
-    // responsable (ni miembro) cuando le toca el lock: 403.
-    let ok3 = true;
-    const det3 = [];
-    for (let r = 0; r < RONDAS; r++) {
-      const rs = await Promise.all([eliminar(X, D, Y.id_usuario), eliminar(Y, D, X.id_usuario)]);
-      const resp = await responsablesActivos(D);
-      ok3 &&= rs.filter((x) => x.status === 200).length === 1 && resp === 1;
-      det3.push(`r${r + 1}:${statuses(rs)}/resp=${resp}`);
-      const quedo = rs[0].status === 200 ? X : Y;
-      const eliminado = quedo === X ? Y : X;
-      await sumarMiembro(quedo, D, eliminado, true);
-    }
-    paso('CASO 10c: eliminarse mutuamente a la vez → gana uno, queda un responsable', ok3, det3.join(' '));
+    paso('CASO 10b: transferir y eliminar al destino a la vez → gana uno, siempre un dueño activo', ok2, det2.join(' '));
   }
 
   // CASO 11 ------------------------------------------------------------------

@@ -6,6 +6,19 @@ import {
   bloquearUsuario,
   asegurarCupoMembresia,
 } from './organizacion.service.js';
+import {
+  bloquearOrganizacion,
+  exigirDuenoEnTx,
+  registrarHistorialPermiso,
+} from './acceso-organizacion.service.js';
+import {
+  normalizarPermisos,
+  permisosEfectivos,
+  snapshotAcceso,
+  tiposInvitacionVisibles,
+  MENSAJE_SOLO_DUENO,
+  MENSAJE_PERMISO,
+} from './permisos.js';
 
 // ─── Codigo ──────────────────────────────────────────────────────────────────
 
@@ -65,27 +78,51 @@ export const ventanaCanjeMinutos = () => numeroPositivo(process.env.INVITACION_V
 
 // Devuelve el codigo EN CLARO. Es la unica vez que existe fuera de la memoria
 // del proceso: despues solo queda el hash.
-export async function crearInvitacion({ id_organizacion, tipo, id_usuario }) {
+//
+// MIEMBRO: solo el dueño, con los permisos que eligio (ya validados y
+// normalizados por el controller). Va en una tx con la PyME bloqueada y el
+// dueño re-chequeado, y deja la fila INVITAR del historial en la misma tx. Los
+// permisos quedan en la fila de la invitacion: como en la base solo esta el hash
+// del codigo, nadie los puede alterar antes del canje. CHOFER: sin permisos.
+export async function crearInvitacion({ id_organizacion, tipo, id_usuario, permisos = [] }) {
   const fecha_vencimiento = new Date(Date.now() + vigenciaHoras() * 3600 * 1000);
+  const permisosFila = tipo === 'MIEMBRO' ? normalizarPermisos(permisos) : [];
 
   // Una colision de hash (mismo codigo generado dos veces) choca contra el
-  // @unique de codigo_hash: se reintenta con otro codigo.
+  // @unique de codigo_hash: se reintenta con otro codigo (cada intento en su
+  // propia tx: un P2002 aborta la transaccion).
   for (let intento = 0; intento < 5; intento++) {
     const codigo = generarCodigo();
+    const data = {
+      id_organizacion,
+      tipo,
+      codigo_hash: hashCodigo(codigo),
+      creada_por_id_usuario: id_usuario,
+      fecha_vencimiento,
+      permisos: permisosFila,
+    };
     try {
-      const inv = await prisma.invitacion.create({
-        data: {
-          id_organizacion,
-          tipo,
-          codigo_hash: hashCodigo(codigo),
-          creada_por_id_usuario: id_usuario,
-          fecha_vencimiento,
-        },
-      });
+      const inv =
+        tipo === 'MIEMBRO'
+          ? await prisma.$transaction(async (tx) => {
+              await bloquearOrganizacion(tx, id_organizacion);
+              await exigirDuenoEnTx(tx, id_organizacion, id_usuario);
+              const creada = await tx.invitacion.create({ data });
+              await registrarHistorialPermiso(tx, {
+                id_organizacion,
+                accion: 'INVITAR',
+                id_actor: id_usuario,
+                id_invitacion: creada.id_invitacion,
+                despues: snapshotAcceso({ es_dueno: false, permisos: permisosFila }),
+              });
+              return creada;
+            }, OPCIONES_TX)
+          : await prisma.invitacion.create({ data });
       return {
         id_invitacion: inv.id_invitacion,
         tipo: inv.tipo,
         codigo: formatearCodigo(codigo),
+        ...(inv.tipo === 'MIEMBRO' ? { permisos: permisosFila } : {}),
         fecha_creacion: inv.fecha_creacion,
         fecha_vencimiento: inv.fecha_vencimiento,
       };
@@ -102,15 +139,17 @@ const wherePendiente = (ahora) => ({
   fecha_vencimiento: { gt: ahora },
 });
 
-// Pendientes = sin usar, sin revocar y sin vencer. Nunca muestra el codigo (no
-// se tiene) ni el hash.
-export async function listarPendientes(id_organizacion) {
+// Pendientes = sin usar, sin revocar y sin vencer, SOLO de los tipos que el
+// actor puede ver (dueño: MIEMBRO; CHOFERES: CHOFER). Nunca muestra el codigo
+// (no se tiene) ni el hash. Las de MIEMBRO traen sus permisos.
+export async function listarPendientes(id_organizacion, tipos) {
   const invitaciones = await prisma.invitacion.findMany({
-    where: { id_organizacion, ...wherePendiente(new Date()) },
+    where: { id_organizacion, tipo: { in: tipos }, ...wherePendiente(new Date()) },
     orderBy: [{ fecha_creacion: 'desc' }, { id_invitacion: 'desc' }],
     select: {
       id_invitacion: true,
       tipo: true,
+      permisos: true,
       fecha_creacion: true,
       fecha_vencimiento: true,
       creada_por_id_usuario: true,
@@ -126,24 +165,35 @@ export async function listarPendientes(id_organizacion) {
   });
   const porId = new Map(usuarios.map((u) => [u.id_usuario, u]));
 
-  return invitaciones.map(({ creada_por_id_usuario, ...inv }) => ({
+  return invitaciones.map(({ creada_por_id_usuario, permisos, ...inv }) => ({
     ...inv,
+    ...(inv.tipo === 'MIEMBRO' ? { permisos: normalizarPermisos(permisos) } : {}),
     creada_por: porId.get(creada_por_id_usuario) ?? { id_usuario: creada_por_id_usuario },
   }));
 }
 
-// Las de MIEMBRO solo las revoca un responsable; las de CHOFER, cualquier
-// miembro. Condicionado a pendiente: una ya usada, vencida o revocada da 409.
-export async function revocarInvitacion({ id_organizacion, id_invitacion, id_usuario, esResponsable }) {
+// Las de MIEMBRO solo las revoca el dueño (tx con la PyME bloqueada y el dueño
+// re-chequeado); las de CHOFER, quien tiene CHOFERES. Condicionado a pendiente:
+// una ya usada, vencida o revocada da 409.
+export async function revocarInvitacion({ id_organizacion, id_invitacion, id_usuario, acceso }) {
   const inv = await prisma.invitacion.findFirst({ where: { id_invitacion, id_organizacion } });
   if (!inv) throw new ErrorNegocio(404, 'Invitacion no encontrada');
-  if (inv.tipo === 'MIEMBRO' && !esResponsable) {
-    throw new ErrorNegocio(403, 'Solo un responsable puede revocar invitaciones de miembro');
+  if (!tiposInvitacionVisibles(acceso).includes(inv.tipo)) {
+    throw new ErrorNegocio(403, inv.tipo === 'MIEMBRO' ? MENSAJE_SOLO_DUENO : MENSAJE_PERMISO.CHOFERES);
   }
-  const r = await prisma.invitacion.updateMany({
-    where: { id_invitacion, ...wherePendiente(new Date()) },
-    data: { fecha_revocacion: new Date(), revocada_por_id_usuario: id_usuario },
-  });
+  const marcar = (db) =>
+    db.invitacion.updateMany({
+      where: { id_invitacion, ...wherePendiente(new Date()) },
+      data: { fecha_revocacion: new Date(), revocada_por_id_usuario: id_usuario },
+    });
+  const r =
+    inv.tipo === 'MIEMBRO'
+      ? await prisma.$transaction(async (tx) => {
+          await bloquearOrganizacion(tx, id_organizacion);
+          await exigirDuenoEnTx(tx, id_organizacion, id_usuario);
+          return marcar(tx);
+        }, OPCIONES_TX)
+      : await marcar(prisma);
   if (r.count === 0) throw new ErrorNegocio(409, 'La invitacion ya no esta pendiente');
 }
 
@@ -158,7 +208,9 @@ const codigoInvalido = () => new ErrorNegocio(STATUS_CODIGO_INVALIDO, MENSAJE_CO
 
 const FORMATO_CODIGO = new RegExp(`^[${ALFABETO_CODIGO}]{${LARGO_CODIGO}}$`);
 
-// Un CLIENTE solo canjea codigos de MIEMBRO (queda como MIEMBRO); un CONDUCTOR
+// Un CLIENTE solo canjea codigos de MIEMBRO (queda como MIEMBRO, con los
+// permisos guardados en la invitacion; una invitacion vieja sin permisos da una
+// membresia SIN permisos: fail-closed); un CONDUCTOR
 // solo de CHOFER (queda vinculado). El tipo cruzado es "codigo invalido".
 //
 // Atomicidad:
@@ -224,13 +276,33 @@ export async function canjearCodigo({ usuario, codigo }) {
     if (marcado.count === 0) throw codigoInvalido();
 
     if (esCliente) {
+      const permisos = normalizarPermisos(inv.permisos);
       await tx.miembroOrganizacion.create({
-        data: { id_organizacion: inv.id_organizacion, id_usuario, rol: 'MIEMBRO' },
+        data: {
+          id_organizacion: inv.id_organizacion,
+          id_usuario,
+          rol: 'MIEMBRO',
+          permisos,
+          permisos_actualizados_en: ahora,
+        },
+      });
+      await registrarHistorialPermiso(tx, {
+        id_organizacion: inv.id_organizacion,
+        accion: 'CANJE',
+        id_usuario_afectado: id_usuario,
+        id_actor: id_usuario,
+        id_invitacion: inv.id_invitacion,
+        despues: snapshotAcceso({ es_dueno: false, permisos }),
       });
       return {
         mensaje: 'Te uniste a la PyME',
         tipo: 'MIEMBRO',
-        organizacion: { ...inv.organizacion, rol: 'MIEMBRO' },
+        organizacion: {
+          ...inv.organizacion,
+          rol: 'MIEMBRO',
+          es_dueno: false,
+          mis_permisos: permisosEfectivos({ es_dueno: false, permisos }),
+        },
       };
     }
 

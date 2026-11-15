@@ -26,6 +26,7 @@ import { conServer } from './_server-efimero.js';
 const SUITES = [
   { archivo: 'test-seguridad.js', timeoutMin: 8 },
   { archivo: 'test-identidad.js', timeoutMin: 10 },
+  { archivo: 'test-permisos.js', timeoutMin: 10 },
   { archivo: 'test-viaje-interno.js', timeoutMin: 30 },
   { archivo: 'test-maps.js', timeoutMin: 10 },
   { archivo: 'test-lugares-series.js', timeoutMin: 25 },

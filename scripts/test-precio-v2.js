@@ -19,7 +19,7 @@
 //      historial CREAR, staticDuration por parada.
 //   2. Crear con datos de la Parte B (EQUIPO, factura A, peajes, carga, escalera)
 //      y los 400 nuevos.
-//   3. Factura A por defecto de la organizacion (RESPONSABLE la edita; MIEMBRO 403).
+//   3. Factura A por defecto de la organizacion (el dueño la edita; un miembro 403).
 //   4. Lugar con acceso por defecto (snapshot en la parada; escalera sin ayudante 400).
 //   5. estimar-precio: forma, no crea nada, id_lugar, chofer 403.
 //   6. Editar: Parte B sin Google, reconfirmacion, viaje v1 que pasa a v2, estado
@@ -221,8 +221,10 @@ async function crearOrgOk(u, nombre, cuit) {
   return r.data.id_organizacion;
 }
 
-async function invitarYCanjear(responsable, idOrg, tipo, invitado) {
-  const inv = await api('POST', `/api/organizaciones/${idOrg}/invitaciones`, { tipo }, responsable.token);
+// El miembro de esta suite crea viajes y carga el precio pagado: GESTIONAR_VIAJES.
+async function invitarYCanjear(dueno, idOrg, tipo, invitado) {
+  const body = tipo === 'MIEMBRO' ? { tipo, permisos: ['GESTIONAR_VIAJES', 'ANALYTICS'] } : { tipo };
+  const inv = await api('POST', `/api/organizaciones/${idOrg}/invitaciones`, body, dueno.token);
   if (inv.status !== 201) throw new Error(`invitar ${tipo} fallo: ${r2s(inv)}`);
   const c = await api('POST', '/api/invitaciones/canjear', { codigo: inv.data.codigo }, invitado.token);
   if (c.status !== 200) throw new Error(`canje ${tipo} fallo: ${r2s(c)}`);
@@ -543,9 +545,9 @@ async function casos(ctx) {
   if (correr(3)) {
     titulo('CASO 3: factura A por defecto de la organizacion');
     const miembro = await api('PUT', `/api/organizaciones/${A}`, { factura_a_por_defecto: true }, M1.token);
-    paso('CASO 3a: un MIEMBRO no la puede editar → 403', miembro.status === 403, r2s(miembro));
+    paso('CASO 3a: un miembro no la puede editar → 403 "Solo el dueño"', miembro.status === 403 && miembro.data.error === 'Solo el dueño de la PyME puede hacer esto', r2s(miembro));
     const resp = await api('PUT', `/api/organizaciones/${A}`, { factura_a_por_defecto: true }, P1.token);
-    paso('CASO 3b: el RESPONSABLE la edita → 200 y se devuelve', resp.status === 200 && resp.data.factura_a_por_defecto === true, r2s(resp));
+    paso('CASO 3b: el dueño la edita → 200 y se devuelve', resp.status === 200 && resp.data.factura_a_por_defecto === true, r2s(resp));
     const sinDeclarar = await crearOk(P1, A, cuerpoViaje(K1.id_conductor, [ORIGEN, DESTINO]));
     const v1 = await viajeDb(sinDeclarar.data.id_viaje);
     paso(
@@ -925,7 +927,7 @@ async function casoFeedback(ctx) {
     const c2 = await api('PUT', url(f1), { ...cuerpo, monto: 260000 }, P1.token);
     const fila = await prisma.precioPagadoViaje.findUnique({ where: { id_viaje: f1 } });
     paso(
-      'CASO 15b: un MIEMBRO crea (201) y el RESPONSABLE actualiza (200, ediciones 1)',
+      'CASO 15b: un miembro con GESTIONAR_VIAJES crea (201) y el dueño actualiza (200, ediciones 1)',
       c1.status === 201 && c1.data.creado === true && c2.status === 200 && c2.data.creado === false && fila.monto === 260000 && fila.ediciones === 1 &&
         fila.id_usuario === P1.id_usuario && c2.data.precio_pagado_pendiente === false,
       `${c1.status}/${c2.status} ediciones=${fila?.ediciones}`

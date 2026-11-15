@@ -1,6 +1,26 @@
 import prisma from '../config/prisma.js';
 import { validarCuit } from './cuit.service.js';
 import { ErrorNegocio } from './error-negocio.js';
+import { OPCIONES_TX } from './tx-opciones.js';
+import {
+  bloquearOrganizacion,
+  exigirDuenoEnTx,
+  registrarHistorialPermiso,
+  coherenciaRoles,
+  obtenerAcceso,
+} from './acceso-organizacion.service.js';
+import {
+  PERMISOS,
+  TODOS_LOS_PERMISOS,
+  normalizarPermisos,
+  permisosEfectivos,
+  tienePermiso,
+  rolDerivado,
+  snapshotAcceso,
+  MENSAJE_DUENO_NO_SE_VA,
+} from './permisos.js';
+
+export { OPCIONES_TX };
 
 // ─── Configuracion ───────────────────────────────────────────────────────────
 
@@ -12,28 +32,20 @@ export function maxOrganizacionesPorUsuario() {
   return Number.isInteger(n) && n >= 1 ? n : 1;
 }
 
-// Las transacciones de identidad pueden esperar un lock de fila (dos operaciones
-// sobre la misma PyME o el mismo usuario a la vez). Los defaults de Prisma
-// (maxWait 2s, timeout 5s) son justos contra Neon desde Argentina.
-export const OPCIONES_TX = { maxWait: 10000, timeout: 20000 };
-
 export const MENSAJE_YA_TIENE_PYME = 'Ya perteneces a una PyME';
-export const MENSAJE_ULTIMO_RESPONSABLE =
-  'La PyME tiene que tener al menos un responsable activo: promove a otro miembro antes';
 
 // ─── Locks ───────────────────────────────────────────────────────────────────
 //
-// Las invariantes de identidad no se pueden expresar como constraints (el
-// pedido fue explicito: nada de constraints nuevos sobre CUIT, y "una PyME
-// activa por usuario" / "al menos un responsable" no son constraints de fila).
-// Se sostienen serializando las operaciones que las pueden romper:
+// Las invariantes de identidad no se pueden expresar como constraints. Se
+// sostienen serializando las operaciones que las pueden romper:
 //
 // - Lock de la fila del USUARIO: crear PyME y canjear un codigo. Dos canjes del
 //   mismo usuario, o crear una PyME mientras canjea, quedan en fila y el segundo
 //   ve la membresia que creo el primero.
-// - Lock de la fila de la ORGANIZACION: cambiar rol, eliminar e irse. Dos
-//   responsables degradandose a la vez quedan en fila y el segundo ve que es el
-//   ultimo.
+// - Lock de la fila de la ORGANIZACION (bloquearOrganizacion, en
+//   acceso-organizacion.service): todo lo del dueño y los permisos (editar,
+//   permisos, sacar, irse, transferir, invitaciones de miembro, admin, dueño
+//   perezoso). Asi hay SIEMPRE exactamente un dueño y nunca se va.
 // - Advisory lock por CUIT: crear y editar. Sin constraint, dos altas con el
 //   mismo CUIT a la vez pasarian las dos el findFirst.
 //
@@ -42,11 +54,6 @@ export const MENSAJE_ULTIMO_RESPONSABLE =
 
 export async function bloquearUsuario(tx, id_usuario) {
   await tx.$executeRaw`SELECT 1 FROM usuarios WHERE id_usuario = ${id_usuario} FOR UPDATE`;
-}
-
-async function bloquearOrganizacion(tx, id_organizacion) {
-  const n = await tx.$executeRaw`SELECT 1 FROM organizaciones WHERE id_organizacion = ${id_organizacion} FOR UPDATE`;
-  if (n === 0) throw new ErrorNegocio(404, 'PyME no encontrada');
 }
 
 async function bloquearCuit(tx, cuit) {
@@ -96,71 +103,90 @@ function validarCuitONegocio(raw) {
 const membresiaActiva = (db, id_organizacion, id_usuario) =>
   db.miembroOrganizacion.findFirst({ where: { id_organizacion, id_usuario, activo: true } });
 
-const contarResponsables = (tx, id_organizacion) =>
-  tx.miembroOrganizacion.count({ where: { id_organizacion, activo: true, rol: 'RESPONSABLE' } });
+const SELECT_PERSONA = { id_usuario: true, nombre: true, apellido: true };
 
-// El permiso se chequea en el middleware, pero las operaciones sobre miembros lo
-// RE-chequean adentro de la transaccion, ya con la PyME bloqueada: entre el
-// middleware y el lock otro responsable lo pudo haber degradado o eliminado.
-async function exigirResponsable(tx, id_organizacion, id_usuario) {
-  const m = await membresiaActiva(tx, id_organizacion, id_usuario);
-  if (!m || m.rol !== 'RESPONSABLE') {
-    throw new ErrorNegocio(403, 'Solo un responsable puede hacer esto');
-  }
+async function personaDe(db, id_usuario) {
+  if (id_usuario == null) return null;
+  return (await db.usuario.findUnique({ where: { id_usuario }, select: SELECT_PERSONA })) ?? { id_usuario };
 }
 
-export function serializarOrganizacion(org, mi_rol) {
-  return {
+// acceso = { es_dueno, permisos } del que pide. Los datos fiscales (CUIT,
+// razon social, direccion, factura A por defecto) solo para el dueño o quien
+// gestiona viajes (los necesita para pedirlos). mi_rol se mantiene DERIVADO
+// (dueño -> RESPONSABLE) para no romper al front de golpe.
+export function serializarOrganizacion(org, acceso, dueno) {
+  const base = {
     id_organizacion: org.id_organizacion,
     nombre: org.nombre,
+    estado: org.estado,
+    creado_en: org.creado_en,
+    dueno: dueno ?? null,
+    es_dueno: acceso.es_dueno === true,
+    mis_permisos: permisosEfectivos(acceso),
+    mi_rol: rolDerivado(acceso.es_dueno === true),
+  };
+  if (!acceso.es_dueno && !tienePermiso(acceso, PERMISOS.GESTIONAR_VIAJES)) return base;
+  return {
+    ...base,
     cuit: org.cuit,
     razon_social: org.razon_social,
     direccion: org.direccion,
-    estado: org.estado,
     factura_a_por_defecto: org.factura_a_por_defecto ?? null,
-    creado_en: org.creado_en,
     actualizado_en: org.actualizado_en,
-    mi_rol,
   };
 }
+
+const ACCESO_DUENO = Object.freeze({ es_dueno: true, permisos: TODOS_LOS_PERMISOS });
 
 // ─── Organizacion ────────────────────────────────────────────────────────────
 
 // Solo un usuario sin membresia activa. En la MISMA transaccion queda como
-// RESPONSABLE: no existe una PyME sin responsable ni por un instante.
+// DUEÑO (id_dueno) y como RESPONSABLE (coherencia para el codigo viejo): no
+// existe una PyME sin dueño ni por un instante.
 export async function crearOrganizacion({ id_usuario, nombre, cuit, razon_social, direccion }) {
   // Chequeo previo, sin lock: da el error explicito "ya tenes PyME" sin abrir
   // una transaccion. El que vale es el de adentro.
   await asegurarCupoMembresia(prisma, id_usuario);
   const cuitNormalizado = validarCuitONegocio(cuit);
 
-  const org = await prisma.$transaction(async (tx) => {
+  const { org, dueno } = await prisma.$transaction(async (tx) => {
     await bloquearUsuario(tx, id_usuario);
     await asegurarCupoMembresia(tx, id_usuario);
     await bloquearCuit(tx, cuitNormalizado);
     await asegurarCuitLibre(tx, cuitNormalizado);
-    return tx.organizacion.create({
+    const creada = await tx.organizacion.create({
       data: {
         nombre,
         cuit: cuitNormalizado,
         razon_social: razon_social ?? null,
         direccion: direccion ?? null,
-        miembros: { create: { id_usuario, rol: 'RESPONSABLE' } },
+        id_dueno: id_usuario,
+        miembros: {
+          create: { id_usuario, rol: 'RESPONSABLE', permisos: [], permisos_actualizados_en: new Date() },
+        },
       },
     });
+    await registrarHistorialPermiso(tx, {
+      id_organizacion: creada.id_organizacion,
+      accion: 'CREAR',
+      id_usuario_afectado: id_usuario,
+      id_actor: id_usuario,
+      despues: snapshotAcceso(ACCESO_DUENO),
+    });
+    return { org: creada, dueno: await personaDe(tx, id_usuario) };
   }, OPCIONES_TX);
 
-  return serializarOrganizacion(org, 'RESPONSABLE');
+  return serializarOrganizacion(org, ACCESO_DUENO, dueno);
 }
 
-export async function obtenerOrganizacion(id_organizacion, mi_rol) {
+export async function obtenerOrganizacion(id_organizacion, acceso) {
   const org = await prisma.organizacion.findUnique({ where: { id_organizacion } });
   if (!org) throw new ErrorNegocio(404, 'PyME no encontrada');
-  return serializarOrganizacion(org, mi_rol);
+  return serializarOrganizacion(org, acceso, await personaDe(prisma, org.id_dueno));
 }
 
-// Campos parciales: solo se tocan los que vienen. razon_social y direccion
-// aceptan null para borrarlos.
+// Solo el dueño (re-chequeado en la tx). Campos parciales: solo se tocan los
+// que vienen. razon_social y direccion aceptan null para borrarlos.
 export async function editarOrganizacion({ id_organizacion, id_usuario, datos }) {
   const data = {};
   if (datos.nombre !== undefined) data.nombre = datos.nombre;
@@ -171,7 +197,7 @@ export async function editarOrganizacion({ id_organizacion, id_usuario, datos })
 
   const org = await prisma.$transaction(async (tx) => {
     await bloquearOrganizacion(tx, id_organizacion);
-    await exigirResponsable(tx, id_organizacion, id_usuario);
+    await exigirDuenoEnTx(tx, id_organizacion, id_usuario);
     if (data.cuit) {
       await bloquearCuit(tx, data.cuit);
       await asegurarCuitLibre(tx, data.cuit, id_organizacion);
@@ -179,12 +205,13 @@ export async function editarOrganizacion({ id_organizacion, id_usuario, datos })
     return tx.organizacion.update({ where: { id_organizacion }, data });
   }, OPCIONES_TX);
 
-  return serializarOrganizacion(org, 'RESPONSABLE');
+  return serializarOrganizacion(org, ACCESO_DUENO, await personaDe(prisma, org.id_dueno));
 }
 
 // Para GET /api/auth/me de un CLIENTE: su PyME activa, o null si es huerfano.
 // Con MAX_ORGANIZACIONES_POR_USUARIO > 1 devolveria la mas reciente; el perfil
-// todavia modela una sola.
+// todavia modela una sola. es_dueno / mis_permisos salen de obtenerAcceso (la
+// misma lectura que los middlewares; resuelve un dueño huerfano).
 export async function organizacionActivaDe(id_usuario) {
   const m = await prisma.miembroOrganizacion.findFirst({
     where: { id_usuario, activo: true },
@@ -192,73 +219,219 @@ export async function organizacionActivaDe(id_usuario) {
     include: { organizacion: { select: { id_organizacion: true, nombre: true, estado: true } } },
   });
   if (!m) return null;
-  return { ...m.organizacion, rol: m.rol };
+  const acceso = await obtenerAcceso(m.id_organizacion, id_usuario);
+  if (!acceso) return null;
+  return {
+    ...m.organizacion,
+    rol: rolDerivado(acceso.es_dueno),
+    es_dueno: acceso.es_dueno,
+    mis_permisos: acceso.permisos,
+  };
 }
 
 // ─── Miembros ────────────────────────────────────────────────────────────────
 
-export async function listarMiembros(id_organizacion) {
-  const miembros = await prisma.miembroOrganizacion.findMany({
-    where: { id_organizacion, activo: true },
-    orderBy: [{ fecha_alta: 'asc' }, { id_miembro: 'asc' }],
-    include: {
-      usuario: { select: { id_usuario: true, nombre: true, apellido: true, email: true, telefono: true } },
-    },
+// Cualquier miembro: nombre, apellido, es_dueno y permisos de cada uno. Email y
+// telefono SOLO los ve el dueño. rol se mantiene derivado (compatibilidad).
+export async function listarMiembros(id_organizacion, acceso) {
+  const [org, miembros] = await Promise.all([
+    prisma.organizacion.findUnique({ where: { id_organizacion }, select: { id_dueno: true } }),
+    prisma.miembroOrganizacion.findMany({
+      where: { id_organizacion, activo: true },
+      orderBy: [{ fecha_alta: 'asc' }, { id_miembro: 'asc' }],
+      include: {
+        usuario: { select: { id_usuario: true, nombre: true, apellido: true, email: true, telefono: true } },
+      },
+    }),
+  ]);
+  const verContacto = acceso.es_dueno === true;
+  return miembros.map((m) => {
+    const es_dueno = m.id_usuario === org?.id_dueno;
+    const permisos = normalizarPermisos(m.permisos);
+    return {
+      id_usuario: m.usuario.id_usuario,
+      nombre: m.usuario.nombre,
+      apellido: m.usuario.apellido,
+      ...(verContacto ? { email: m.usuario.email, telefono: m.usuario.telefono } : {}),
+      es_dueno,
+      permisos: es_dueno ? [...TODOS_LOS_PERMISOS] : permisos,
+      permisos_efectivos: permisosEfectivos({ es_dueno, permisos }),
+      rol: rolDerivado(es_dueno),
+      fecha_alta: m.fecha_alta,
+    };
   });
-  return miembros.map((m) => ({ ...m.usuario, rol: m.rol, fecha_alta: m.fecha_alta }));
 }
 
-// Promover (MIEMBRO -> RESPONSABLE) o degradar (RESPONSABLE -> MIEMBRO). Un
-// responsable se puede degradar a si mismo, salvo que sea el ultimo.
-export async function cambiarRol({ id_organizacion, id_actor, id_usuario, rol }) {
+export const MENSAJE_DUENO_PERMISOS = 'Al dueño no se le cambian los permisos: los tiene todos siempre';
+
+// Solo el dueño. Lista COMPLETA (reemplaza), ya validada y normalizada.
+export async function cambiarPermisos({ id_organizacion, id_actor, id_usuario, permisos }) {
   return prisma.$transaction(async (tx) => {
     await bloquearOrganizacion(tx, id_organizacion);
-    await exigirResponsable(tx, id_organizacion, id_actor);
+    await exigirDuenoEnTx(tx, id_organizacion, id_actor);
+    if (id_usuario === id_actor) throw new ErrorNegocio(400, MENSAJE_DUENO_PERMISOS);
 
     const m = await membresiaActiva(tx, id_organizacion, id_usuario);
     if (!m) throw new ErrorNegocio(404, 'Miembro no encontrado');
-    if (m.rol === rol) return { id_usuario, rol };
 
-    if (m.rol === 'RESPONSABLE' && (await contarResponsables(tx, id_organizacion)) <= 1) {
-      throw new ErrorNegocio(409, MENSAJE_ULTIMO_RESPONSABLE);
-    }
-    await tx.miembroOrganizacion.update({ where: { id_miembro: m.id_miembro }, data: { rol } });
-    return { id_usuario, rol };
+    await tx.miembroOrganizacion.update({
+      where: { id_miembro: m.id_miembro },
+      data: { permisos, permisos_actualizados_en: new Date() },
+    });
+    await registrarHistorialPermiso(tx, {
+      id_organizacion,
+      accion: 'PERMISOS',
+      id_usuario_afectado: id_usuario,
+      id_actor,
+      antes: snapshotAcceso({ es_dueno: false, permisos: m.permisos }),
+      despues: snapshotAcceso({ es_dueno: false, permisos }),
+    });
+    return {
+      id_usuario,
+      es_dueno: false,
+      permisos,
+      permisos_efectivos: permisosEfectivos({ es_dueno: false, permisos }),
+    };
   }, OPCIONES_TX);
 }
 
-// Baja de una membresia, compartida por "eliminar" e "irse". Con la PyME ya
-// bloqueada: si el que se va es responsable, cuenta cuantos quedan.
-async function darDeBaja(tx, id_organizacion, m, motivo, baja_por_id_usuario) {
-  if (m.rol === 'RESPONSABLE' && (await contarResponsables(tx, id_organizacion)) <= 1) {
-    throw new ErrorNegocio(409, MENSAJE_ULTIMO_RESPONSABLE);
-  }
+async function darDeBaja(tx, m, motivo, baja_por_id_usuario) {
   await tx.miembroOrganizacion.update({
     where: { id_miembro: m.id_miembro },
     data: { activo: false, fecha_baja: new Date(), motivo_baja: motivo, baja_por_id_usuario },
   });
 }
 
-// Un responsable elimina a otro miembro (o a otro responsable). Si se elimina a
-// SI MISMO cuenta como irse (motivo SE_FUE) — y es el unico camino por el que
-// eliminar puede chocar con "ultimo responsable": si el actor es responsable y
-// el target es otro responsable, hay al menos dos.
+// Solo el dueño saca a otro miembro. A si mismo -> 409 (tiene que transferir).
 export async function eliminarMiembro({ id_organizacion, id_actor, id_usuario }) {
   await prisma.$transaction(async (tx) => {
     await bloquearOrganizacion(tx, id_organizacion);
-    await exigirResponsable(tx, id_organizacion, id_actor);
+    await exigirDuenoEnTx(tx, id_organizacion, id_actor);
+    if (id_usuario === id_actor) throw new ErrorNegocio(409, MENSAJE_DUENO_NO_SE_VA);
     const m = await membresiaActiva(tx, id_organizacion, id_usuario);
     if (!m) throw new ErrorNegocio(404, 'Miembro no encontrado');
-    const motivo = id_actor === id_usuario ? 'SE_FUE' : 'ELIMINADO';
-    await darDeBaja(tx, id_organizacion, m, motivo, id_actor);
+    await darDeBaja(tx, m, 'ELIMINADO', id_actor);
+    await registrarHistorialPermiso(tx, {
+      id_organizacion,
+      accion: 'SACAR',
+      id_usuario_afectado: id_usuario,
+      id_actor,
+      antes: snapshotAcceso({ es_dueno: false, permisos: m.permisos }),
+    });
   }, OPCIONES_TX);
 }
 
+// Cualquier miembro se va solo, salvo el dueño. El "es el dueño" se mira ADENTRO
+// de la tx, con la PyME bloqueada: si le estan transfiriendo la propiedad en ese
+// instante, o gana la transferencia (y aca ve que es dueño -> 409) o gana el
+// irse (y la transferencia ve que ya no es miembro -> 404).
 export async function salirDeOrganizacion({ id_organizacion, id_usuario }) {
   await prisma.$transaction(async (tx) => {
     await bloquearOrganizacion(tx, id_organizacion);
     const m = await membresiaActiva(tx, id_organizacion, id_usuario);
     if (!m) throw new ErrorNegocio(403, 'No perteneces a esta PyME');
-    await darDeBaja(tx, id_organizacion, m, 'SE_FUE', id_usuario);
+    const org = await tx.organizacion.findUnique({ where: { id_organizacion }, select: { id_dueno: true } });
+    if (org.id_dueno === id_usuario) throw new ErrorNegocio(409, MENSAJE_DUENO_NO_SE_VA);
+    await darDeBaja(tx, m, 'SE_FUE', id_usuario);
+    await registrarHistorialPermiso(tx, {
+      id_organizacion,
+      accion: 'IRSE',
+      id_usuario_afectado: id_usuario,
+      id_actor: id_usuario,
+      antes: snapshotAcceso({ es_dueno: false, permisos: m.permisos }),
+    });
   }, OPCIONES_TX);
+}
+
+// ─── Propiedad ───────────────────────────────────────────────────────────────
+
+// El dueño anterior queda como miembro con TODOS los permisos (el nuevo los
+// ajusta). Dentro de la tx con la PyME bloqueada.
+async function bajarDeDueno(tx, id_organizacion, id_usuario) {
+  await tx.miembroOrganizacion.updateMany({
+    where: { id_organizacion, id_usuario, activo: true },
+    data: { rol: 'MIEMBRO', permisos: [...TODOS_LOS_PERMISOS], permisos_actualizados_en: new Date() },
+  });
+}
+
+// Solo el dueño, a otro miembro ACTIVO. Con la PyME bloqueada + updateMany
+// condicionado a id_dueno = actor: si se pierde la carrera, 409. id_dueno es UNA
+// columna: nunca hay 0 ni 2 dueños.
+export async function transferirPropiedad({ id_organizacion, id_actor, id_usuario }) {
+  if (id_usuario === id_actor) throw new ErrorNegocio(400, 'Ya sos el dueño de esta PyME');
+  await prisma.$transaction(async (tx) => {
+    await bloquearOrganizacion(tx, id_organizacion);
+    await exigirDuenoEnTx(tx, id_organizacion, id_actor);
+    const destino = await membresiaActiva(tx, id_organizacion, id_usuario);
+    if (!destino) throw new ErrorNegocio(404, 'Miembro no encontrado');
+
+    const r = await tx.organizacion.updateMany({
+      where: { id_organizacion, id_dueno: id_actor },
+      data: { id_dueno: id_usuario },
+    });
+    if (r.count === 0) throw new ErrorNegocio(409, 'La PyME cambió de dueño mientras se procesaba tu pedido');
+
+    await bajarDeDueno(tx, id_organizacion, id_actor);
+    await coherenciaRoles(tx, id_organizacion, id_usuario);
+    await registrarHistorialPermiso(tx, {
+      id_organizacion,
+      accion: 'TRANSFERIR',
+      id_usuario_afectado: id_usuario,
+      id_actor,
+      antes: snapshotAcceso({ es_dueno: false, permisos: destino.permisos }),
+      despues: snapshotAcceso(ACCESO_DUENO),
+    });
+    await registrarHistorialPermiso(tx, {
+      id_organizacion,
+      accion: 'TRANSFERIR',
+      id_usuario_afectado: id_actor,
+      id_actor,
+      antes: snapshotAcceso(ACCESO_DUENO),
+      despues: snapshotAcceso({ es_dueno: false, permisos: TODOS_LOS_PERMISOS }),
+    });
+  }, OPCIONES_TX);
+  return { id_organizacion, id_dueno: id_usuario, dueno_anterior: id_actor };
+}
+
+// Admin de Fleter: pone de dueño a un miembro ACTIVO. Misma atomicidad que
+// transferir (lock + updateMany condicionado al dueño leido). El dueño anterior,
+// si sigue activo, queda como miembro con todos los permisos.
+export async function reasignarDuenoAdmin({ id_organizacion, id_admin, id_usuario }) {
+  const anterior = await prisma.$transaction(async (tx) => {
+    await bloquearOrganizacion(tx, id_organizacion);
+    const org = await tx.organizacion.findUnique({ where: { id_organizacion }, select: { id_dueno: true } });
+    const destino = await membresiaActiva(tx, id_organizacion, id_usuario);
+    if (!destino) throw new ErrorNegocio(400, 'El usuario tiene que ser un miembro activo de la PyME');
+    if (org.id_dueno === id_usuario) throw new ErrorNegocio(400, 'Ese usuario ya es el dueño de la PyME');
+
+    const r = await tx.organizacion.updateMany({
+      where: { id_organizacion, id_dueno: org.id_dueno },
+      data: { id_dueno: id_usuario },
+    });
+    if (r.count === 0) throw new ErrorNegocio(409, 'La PyME cambió de dueño mientras se procesaba tu pedido');
+
+    const viejo = org.id_dueno != null ? await membresiaActiva(tx, id_organizacion, org.id_dueno) : null;
+    if (viejo) await bajarDeDueno(tx, id_organizacion, org.id_dueno);
+    await coherenciaRoles(tx, id_organizacion, id_usuario);
+    await registrarHistorialPermiso(tx, {
+      id_organizacion,
+      accion: 'REASIGNAR_ADMIN',
+      id_usuario_afectado: id_usuario,
+      id_actor: id_admin,
+      antes: snapshotAcceso({ es_dueno: false, permisos: destino.permisos }),
+      despues: snapshotAcceso(ACCESO_DUENO),
+    });
+    if (viejo) {
+      await registrarHistorialPermiso(tx, {
+        id_organizacion,
+        accion: 'REASIGNAR_ADMIN',
+        id_usuario_afectado: org.id_dueno,
+        id_actor: id_admin,
+        antes: snapshotAcceso(ACCESO_DUENO),
+        despues: snapshotAcceso({ es_dueno: false, permisos: TODOS_LOS_PERMISOS }),
+      });
+    }
+    return viejo ? org.id_dueno : null;
+  }, OPCIONES_TX);
+  return { id_organizacion, id_dueno: id_usuario, dueno_anterior: anterior };
 }

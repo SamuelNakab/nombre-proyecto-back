@@ -7,6 +7,7 @@ import {
   obtenerViaje,
   obtenerEstadisticas,
   cancelarViaje,
+  reasignarDueno,
 } from '../controllers/admin.controller.js';
 import { datasetPrecios } from '../controllers/admin-precios.controller.js';
 
@@ -23,5 +24,8 @@ router.get('/estadisticas', obtenerEstadisticas);
 router.post('/viajes/:id/cancelar', cancelarViaje);
 // Precio v2: dataset para recalibrar (viajes v2 finalizados), JSON o CSV.
 router.get('/precios/dataset', datasetPrecios);
+// Dueño y permisos: el admin pone de dueño a un miembro ACTIVO (misma atomicidad
+// que transferir). Requisito: el requireRol('ADMIN') del router entero.
+router.put('/organizaciones/:id/dueno', reasignarDueno);
 
 export default router;

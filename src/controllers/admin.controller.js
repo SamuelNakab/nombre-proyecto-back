@@ -18,7 +18,10 @@ import { ESTADOS_TERMINALES, ESTADOS_EN_CURSO } from '../services/estado-viaje.s
 import { emitirViajeInterno } from '../sockets/salas.js';
 import { io } from '../sockets/index.js';
 import { responder400 } from '../services/errores-validacion.js';
-import { idParam } from '../services/id-param.js';
+import { idParam, ID_MAX } from '../services/id-param.js';
+import { reasignarDuenoAdmin } from '../services/organizacion.service.js';
+import { sincronizarSalasMiembro } from '../sockets/salas.js';
+import { responderErrorNegocio } from '../services/error-negocio.js';
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
 
@@ -568,4 +571,37 @@ export async function cancelarViaje(req, res) {
     estado: 'CANCELADO',
     motivo,
   });
+}
+
+// ─── Dueño de una PyME ───────────────────────────────────────────────────────
+
+const schemaReasignarDueno = z.object({
+  id_usuario: z
+    .number({ error: 'id_usuario es requerido' })
+    .int('id_usuario debe ser un entero')
+    .positive('id_usuario debe ser positivo')
+    .max(ID_MAX, 'id_usuario fuera de rango'),
+});
+
+// PUT /api/admin/organizaciones/:id/dueno  { id_usuario }
+// El nuevo dueño tiene que ser miembro ACTIVO. Lock de la PyME + updateMany
+// condicionado al dueño leido (carrera perdida -> 409). El anterior, si sigue
+// activo, queda como miembro con todos los permisos.
+export async function reasignarDueno(req, res) {
+  const id_organizacion = idParam(req.params.id);
+  if (!id_organizacion) return res.status(400).json({ error: 'id de PyME invalido' });
+  const parsed = schemaReasignarDueno.safeParse(req.body ?? {});
+  if (!parsed.success) return responder400(res, parsed);
+  try {
+    const r = await reasignarDuenoAdmin({
+      id_organizacion,
+      id_admin: req.usuario.id_usuario,
+      id_usuario: parsed.data.id_usuario,
+    });
+    await sincronizarSalasMiembro(io, r.id_dueno, id_organizacion);
+    if (r.dueno_anterior != null) await sincronizarSalasMiembro(io, r.dueno_anterior, id_organizacion);
+    return res.status(200).json({ mensaje: 'Dueño reasignado', ...r });
+  } catch (err) {
+    return responderErrorNegocio(res, err);
+  }
 }

@@ -8,6 +8,7 @@ import { cancelarAvisoVencimiento } from './vencimiento.service.js';
 import { limpiarViajeActivo } from './cancelacion.service.js';
 import { guardarMedicionParcial } from './medicion-real.service.js';
 import { emitirViajeInterno } from '../sockets/salas.js';
+import { ponerAlDia } from './cierre-automatico.service.js';
 
 // ─── Lecturas ────────────────────────────────────────────────────────────────
 
@@ -69,6 +70,43 @@ export async function organizacionesDeChofer(id_conductor) {
 
 const ESTADOS_FINALES_SQL = Prisma.join(ESTADOS_TERMINALES);
 
+export const MENSAJE_EN_CURSO = Object.freeze({
+  ORGANIZACION: 'El chofer tiene un viaje en curso: cancelalo o esperá a que termine para desvincularlo.',
+  CHOFER: 'Tenés un viaje en curso con esta PyME: terminalo antes de desvincularte.',
+});
+
+// Vista previa de la desvinculacion, para los DOS lados (no escribe nada salvo
+// los chequeos perezosos de siempre): que viajes se cancelarian, cual esta en
+// curso (si hay uno, desvincular da 409) y que series pasarian a BORRADA. 404 si
+// no hay vinculo activo (el mismo mensaje que desvincular).
+export async function vistaPreviaDesvinculacion({ io = null, id_organizacion, id_conductor }) {
+  const vinculo = await prisma.vinculoChofer.findFirst({
+    where: { id_organizacion, id_conductor, activo: true },
+    select: { id_vinculo: true },
+  });
+  if (!vinculo) throw new ErrorNegocio(404, 'No hay un vinculo activo con ese chofer');
+  // Un viaje que ya vencio, o que se tendria que haber cerrado solo, no cuenta.
+  await ponerAlDia(io, { id_organizacion, id_conductor });
+  const [viajes, series] = await Promise.all([
+    prisma.viaje.findMany({
+      where: { id_organizacion, id_conductor, estado: { notIn: ESTADOS_TERMINALES } },
+      select: { id_viaje: true, estado: true },
+      orderBy: { id_viaje: 'asc' },
+    }),
+    prisma.serieViaje.findMany({
+      where: { id_organizacion, id_conductor, estado: 'ACTIVA' },
+      select: { id_serie: true },
+      orderBy: { id_serie: 'asc' },
+    }),
+  ]);
+  const enCurso = viajes.find((v) => ESTADOS_EN_CURSO.includes(v.estado));
+  return {
+    viajes_a_cancelar: viajes.filter((v) => !ESTADOS_EN_CURSO.includes(v.estado)).map((v) => v.id_viaje),
+    en_curso: enCurso ? enCurso.id_viaje : null,
+    series_a_borrar: series.map((x) => x.id_serie),
+  };
+}
+
 // UNICA funcion que corta un vinculo PyME-chofer. La usan los DOS caminos:
 //   - DELETE /api/organizaciones/:id/choferes/:idConductor  (origen ORGANIZACION)
 //   - DELETE /api/choferes/mis-organizaciones/:id           (origen CHOFER)
@@ -76,8 +114,10 @@ const ESTADOS_FINALES_SQL = Prisma.join(ESTADOS_TERMINALES);
 //
 // Que sea una sola funcion es lo que garantiza que el enganche del Paso 2 corre
 // en los dos caminos: en la MISMA transaccion que corta el vinculo, se cancelan
-// TODOS los viajes no finales de este chofer con esta PyME, INCLUSO uno en
-// curso, con causa DESVINCULACION. Desde el Paso 4, en esa misma transaccion las
+// TODOS los viajes NO INICIADOS de este chofer con esta PyME, con causa
+// DESVINCULACION. Desde "Dueño y permisos", si hay uno EN CURSO la
+// desvinculacion se NIEGA desde los dos lados (409 { error, en_curso }) y la tx
+// hace rollback entera. Desde el Paso 4, en esa misma transaccion las
 // series ACTIVAS de este chofer con esta PyME pasan a BORRADA (no generan nada
 // mas: la serie no se renueva sola, pero queda claro que murio con el vinculo).
 // Los viajes y series del chofer con OTRAS PyMEs no se tocan.
@@ -91,9 +131,14 @@ const ESTADOS_FINALES_SQL = Prisma.join(ESTADOS_TERMINALES);
 //      inactivo (y no crea nada).
 //   2. UPDATE ... RETURNING de las series ACTIVAS -> BORRADA (toma el lock de
 //      esas filas: un cancelar serie concurrente gana antes o matchea 0 filas).
-//   3. SELECT ... FOR UPDATE de los viajes no finales: un iniciar / confirmar
-//      concurrente espera al commit y despues matchea 0 filas (409); si gano el
-//      iniciar, el viaje ya esta en CARGANDO y se cancela igual.
+//   3. SELECT ... FOR UPDATE de los viajes no finales. Carrera con iniciar (que
+//      toma chofer -> viaje; la UNICA fila compartida es la del viaje):
+//      - si iniciar commiteo antes, este FOR UPDATE (READ COMMITTED) espera,
+//        re-evalua el WHERE sobre la version nueva y la devuelve en CARGANDO ->
+//        409 en_curso y rollback (vinculo y series intactos);
+//      - si este bloqueo la fila antes, la cancela y commitea; el updateMany de
+//        iniciar re-evalua estado = 'CONFIRMADO', matchea 0 y da su 409.
+//      Nunca queda un viaje en curso con el vinculo cortado.
 //
 // Fuera de la tx: historial, timers, limpieza de ETA/GPS/Redis y eventos.
 // Devuelve { viajes_cancelados, series_borradas } (ids).
@@ -133,6 +178,11 @@ export async function desvincularChofer({ id_organizacion, id_conductor, actor, 
         AND estado::text NOT IN (${ESTADOS_FINALES_SQL})
       ORDER BY id_viaje
       FOR UPDATE`;
+    const enCurso = viajes.find((v) => ESTADOS_EN_CURSO.includes(v.estado));
+    if (enCurso) {
+      const mensaje = actor.origen === 'CHOFER' ? MENSAJE_EN_CURSO.CHOFER : MENSAJE_EN_CURSO.ORGANIZACION;
+      throw new ErrorNegocio(409, mensaje, { en_curso: enCurso.id_viaje });
+    }
     if (viajes.length === 0) return { viajes: [], series };
 
     await tx.viaje.updateMany({
@@ -161,8 +211,8 @@ export async function desvincularChofer({ id_organizacion, id_conductor, actor, 
         origen,
       });
       cancelarAvisoVencimiento(id_viaje);
-      // Cancelado EN CURSO: se guarda lo medido hasta la desvinculacion, ANTES
-      // de limpiar Redis. Nunca tira.
+      // Defensivo: desde el 409 de arriba ya no se cancela uno en curso. Si
+      // alguna vez vuelve a pasar, se guarda lo medido ANTES de limpiar Redis.
       if (ESTADOS_EN_CURSO.includes(estado)) {
         await guardarMedicionParcial(id_viaje, ahora, { id_usuario: actor.id_usuario ?? null });
       }

@@ -30,7 +30,8 @@
 //  10. Editar CONFIRMADO -> ASIGNADO (condiciones en el body ignoradas).
 //  11. Vencimiento por TIMER (server 3602).
 //  12. Vencimiento por chequeo PEREZOSO (lectura de la PyME, del chofer, accion).
-//  13. Desvincular con 2 ASIGNADO + 1 CONFIRMADO + 1 en curso -> todos CANCELADO;
+//  13. Desvincular con 2 ASIGNADO + 1 CONFIRMADO + 1 en curso -> 409 en_curso
+//      sin tocar nada; cancelado el en curso, desvincular -> los 3 CANCELADO;
 //      el viaje con la otra PyME queda intacto.
 //  14. Aislamiento entre dos PyMEs que comparten chofer.
 //  15. Otro miembro de la misma PyME ve el viaje.
@@ -218,8 +219,12 @@ async function crearOrgOk(u, nombre, cuit) {
   return r.data.id_organizacion;
 }
 
+// Los miembros de esta suite crean y gestionan viajes: se invitan con
+// GESTIONAR_VIAJES (el default de una invitacion es VER_VIAJES + ANALYTICS).
+const PERMISOS_MIEMBRO = ['GESTIONAR_VIAJES', 'ANALYTICS', 'CHOFERES'];
 async function invitarOk(u, idOrg, tipo) {
-  const r = await api('POST', `/api/organizaciones/${idOrg}/invitaciones`, { tipo }, u.token);
+  const body = tipo === 'MIEMBRO' ? { tipo, permisos: PERMISOS_MIEMBRO } : { tipo };
+  const r = await api('POST', `/api/organizaciones/${idOrg}/invitaciones`, body, u.token);
   if (r.status !== 201) throw new Error(`invitar ${tipo} en ${idOrg} fallo: ${r2s(r)}`);
   return r.data;
 }
@@ -808,23 +813,37 @@ async function casosPrincipales(ctx) {
     const keysAntes = await keysGps(curso);
     const otraPyme = await crearOk(Q1, B, { id_conductor: K5.id_conductor });
 
+    // Dueño y permisos: con un viaje EN CURSO la desvinculacion se NIEGA (409
+    // { error, en_curso }) y no toca nada (rollback de la tx entera).
+    const ids = [asig1, asig2, conf];
+    const negada = await desvincular(P1, A, K5);
+    const intactos = await Promise.all([...ids, curso].map(viajeDb));
+    const vinculoSigue = await prisma.vinculoChofer.count({ where: { id_organizacion: A, id_conductor: K5.id_conductor, activo: true } });
+    paso(
+      'CASO 13a: con un viaje en curso → 409 { error, en_curso } y no se cancela nada (vinculo activo)',
+      negada.status === 409 && negada.data.en_curso === curso && /viaje en curso/.test(negada.data.error) &&
+        intactos.every((v) => v.estado !== 'CANCELADO') && vinculoSigue === 1,
+      `${r2s(negada)} | ${intactos.map((v) => v.estado).join(',')}`
+    );
+    ejemplo('desvincular_409_en_curso', negada);
+    // La PyME cancela el viaje en curso (camino de siempre) y recien ahi desvincula.
+    await okOFalla(cancelarPyme(P1, A, curso), 'cancelar en curso');
+    paso('CASO 13b: Redis del viaje en curso limpio (al cancelarlo)', keysAntes > 0 && (await keysGps(curso)) === 0, `antes=${keysAntes}`);
+    const dbCurso = await viajeDb(curso);
+    paso('CASO 13g: el viaje cancelado en curso guarda lo medido', dbCurso.peon_real_horas > 0 && dbCurso.manejo_real_horas === 0, `peon=${segs(dbCurso.peon_real_horas ?? 0)}`);
     const r = await desvincular(P1, A, K5);
-    const ids = [asig1, asig2, conf, curso];
     const dbs = await Promise.all(ids.map(viajeDb));
     paso(
-      'CASO 13a: los 4 viajes (2 ASIGNADO, CONFIRMADO, en curso) → CANCELADO por DESVINCULACION',
-      r.status === 200 && r.data.viajes_cancelados?.length === 4 && dbs.every((v) => v.estado === 'CANCELADO' && v.causa_cancelacion === 'DESVINCULACION'),
+      'CASO 13a2: sin viaje en curso → 200; los 3 no iniciados (2 ASIGNADO, CONFIRMADO) → CANCELADO por DESVINCULACION',
+      r.status === 200 && r.data.viajes_cancelados?.length === 3 && dbs.every((v) => v.estado === 'CANCELADO' && v.causa_cancelacion === 'DESVINCULACION'),
       `${r2s(r)} | ${dbs.map((v) => v.estado).join(',')}`
     );
     ejemplo('desvincular_200', r);
-    paso('CASO 13b: Redis del viaje en curso limpio', keysAntes > 0 && (await keysGps(curso)) === 0, `antes=${keysAntes}`);
-    const dbCurso = await viajeDb(curso);
-    paso('CASO 13g: el viaje en curso guarda lo medido hasta la desvinculacion', dbCurso.peon_real_horas > 0 && dbCurso.manejo_real_horas === 0, `peon=${segs(dbCurso.peon_real_horas ?? 0)}`);
     const alChofer = await Promise.all(ids.map((id) => esperarEvento(ctx.sK5, 'viaje:cancelado', id, 4000, (d) => d.causa === 'DESVINCULACION')));
     const aPyme = await Promise.all(ids.map((id) => esperarEvento(sP1, 'viaje:cancelado', id, 4000, (d) => d.causa === 'DESVINCULACION')));
-    paso('CASO 13c: viaje:cancelado al chofer y a la PyME por los 4', alChofer.every(Boolean) && aPyme.every(Boolean), `chofer=${alChofer} pyme=${aPyme}`);
+    paso('CASO 13c: viaje:cancelado al chofer y a la PyME por los 3', alChofer.every(Boolean) && aPyme.every(Boolean), `chofer=${alChofer} pyme=${aPyme}`);
     paso('CASO 13d: el viaje con la OTRA PyME queda intacto', (await viajeDb(otraPyme)).estado === 'ASIGNADO', '');
-    paso('CASO 13e: historial CANCELADO con el origen del actor (la PyME)', (await historial(curso)).at(-1) === 'CANCELADO:CLIENTE', (await historial(curso)).join());
+    paso('CASO 13e: historial CANCELADO con el origen del actor (la PyME)', (await historial(conf)).at(-1) === 'CANCELADO:CLIENTE', (await historial(conf)).join());
     // Desde el lado del chofer: mismo servicio, origen CONDUCTOR.
     const r2 = await api('DELETE', `/api/choferes/mis-organizaciones/${B}`, null, K5.token);
     const dbB = await viajeDb(otraPyme);
@@ -1389,7 +1408,7 @@ async function casosConcurrencia(ctx) {
     paso('CASO 17e: PyME — siempre termina CANCELADO, coherente con el historial', ok2, det2.join(' '));
   }
 
-  if (corre17('17f')) titulo('CASO 17f: desvincular vs iniciar');
+  if (corre17('17f')) titulo('CASO 17f: desvincular vs iniciar (desde Dueño y permisos: 409 si gana iniciar)');
   if (corre17('17f')) {
     let ok = true;
     const det = [];
@@ -1400,15 +1419,22 @@ async function casosConcurrencia(ctx) {
       const [ini, des] = await Promise.all([iniciar(K6, id), desvincular(P1, A, K6)]);
       const db = await viajeDb(id);
       const h = await historial(id);
-      const vivos = await prisma.viaje.count({
-        where: { id_organizacion: A, id_conductor: K6.id_conductor, estado: { notIn: ['FINALIZADO', 'CANCELADO', 'RECHAZADO', 'VENCIDO'] } },
-      });
-      const coherente = des.status === 200 && db.estado === 'CANCELADO' && db.causa_cancelacion === 'DESVINCULACION' && vivos === 0 &&
-        (ini.status === 200 ? h.at(-2) === 'CARGANDO:CONDUCTOR' : fila(h, 'CARGANDO') === 0);
-      ok &&= coherente;
+      const vinculo = await prisma.vinculoChofer.count({ where: { id_organizacion: A, id_conductor: K6.id_conductor, activo: true } });
+      // O gano la desvinculacion (el viaje CANCELADO, nunca en curso, iniciar 409)
+      // o gano iniciar (CARGANDO, desvincular 409 en_curso, vinculo intacto).
+      const ganoDesvincular = des.status === 200 && ini.status === 409 && db.estado === 'CANCELADO' &&
+        db.causa_cancelacion === 'DESVINCULACION' && fila(h, 'CARGANDO') === 0 && vinculo === 0;
+      const ganoIniciar = ini.status === 200 && des.status === 409 && des.data.en_curso === id && db.estado === 'CARGANDO' && vinculo === 1;
+      ok &&= ganoDesvincular || ganoIniciar;
       det.push(`r${r + 1}:${ini.status}/${des.status}/${db.estado}`);
+      if (ganoIniciar) {
+        // Dejar al chofer sin viaje en curso y desvinculado para la ronda siguiente.
+        await okOFalla(cancelarPyme(P1, A, id), 'cancelar');
+        const d2 = await desvincular(P1, A, K6);
+        if (d2.status !== 200) throw new Error(`17f: desvincular despues de cancelar fallo: ${r2s(d2)}`);
+      }
     }
-    paso('CASO 17f: siempre termina CANCELADO por DESVINCULACION, sin viajes vivos', ok, det.join(' '));
+    paso('CASO 17f: gana uno; nunca un viaje en curso con el chofer desvinculado', ok, det.join(' '));
   }
 
   if (corre17('17g')) titulo('CASO 17g: crear vs desvincular');

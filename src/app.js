@@ -61,7 +61,9 @@ app.use(cors(corsConfig.express));
 // buscarlo en el poll de ci.yml.
 // 'peajes-google': peajes de Google en el precio v2 (el simulador del front los
 // chequea en la respuesta de crear).
-const CAPACIDADES = ['viaje-interno', 'peajes-google'];
+// 'permisos-pyme': dueño unico + permisos por miembro (el simulador chequea el
+// 409 de desvincular con un viaje en curso).
+const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme'];
 
 // /health NO toca la base (UptimeRobot lo consulta cada 5 minutos y Neon tiene que
 // poder dormirse) y queda FUERA del rate limit. `version` = commit corto del deploy

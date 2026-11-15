@@ -203,6 +203,9 @@ export async function borrar(r) {
     where: { OR: [{ id_organizacion: { in: idsOrg } }, { id_conductor: { in: idsConductor } }] },
   });
   await prisma.invitacion.deleteMany({ where: { id_organizacion: { in: idsOrg } } });
+  // Tiene FK ON DELETE CASCADE a organizaciones (lo borraria igual), pero se
+  // borra explicito para que la limpieza no dependa de eso.
+  await prisma.historialPermisoOrganizacion.deleteMany({ where: { id_organizacion: { in: idsOrg } } });
   await prisma.miembroOrganizacion.deleteMany({
     where: { OR: [{ id_organizacion: { in: idsOrg } }, { id_usuario: { in: idsUsuario } }] },
   });
@@ -238,6 +241,7 @@ export async function contar(r, patron) {
     viajes: await prisma.viaje.count({ where: { id_viaje: { in: r.idsViaje } } }),
     historial: await prisma.historialEstadoViaje.count({ where: { id_viaje: { in: r.idsViaje } } }),
     pymes: await prisma.organizacion.count({ where: { id_organizacion: { in: r.idsOrg } } }),
+    historial_permisos: await prisma.historialPermisoOrganizacion.count({ where: { id_organizacion: { in: r.idsOrg } } }),
     empresas: await prisma.empresa.count({ where: { id_empresa: { in: r.idsEmpresa } } }),
     vehiculos: await prisma.vehiculo.count({ where: { id_vehiculo: { in: r.idsVehiculo } } }),
     keys_gps: 0,

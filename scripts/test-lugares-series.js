@@ -210,8 +210,12 @@ async function crearOrgOk(u, nombre, cuit) {
   return r.data.id_organizacion;
 }
 
+// Los miembros de esta suite crean y gestionan viajes: se invitan con
+// GESTIONAR_VIAJES (el default de una invitacion es VER_VIAJES + ANALYTICS).
+const PERMISOS_MIEMBRO = ['GESTIONAR_VIAJES', 'ANALYTICS', 'CHOFERES'];
 async function invitarOk(u, idOrg, tipo) {
-  const r = await api('POST', `/api/organizaciones/${idOrg}/invitaciones`, { tipo }, u.token);
+  const body = tipo === 'MIEMBRO' ? { tipo, permisos: PERMISOS_MIEMBRO } : { tipo };
+  const r = await api('POST', `/api/organizaciones/${idOrg}/invitaciones`, body, u.token);
   if (r.status !== 201) throw new Error(`invitar ${tipo} en ${idOrg} fallo: ${r2s(r)}`);
   return r.data;
 }
@@ -415,7 +419,7 @@ async function casosLugares(ctx) {
     );
     ctx.L1 = r.data;
     const r2 = await crearLugar(P2, A, { nombre: nombre('Cliente Recoleta'), direccion: 'Av. Alvear 1800, CABA', lat: DESTINO.lat, lng: DESTINO.lng });
-    paso('CASO 1b: otro miembro (no responsable) tambien crea → 201', r2.status === 201, r2s(r2));
+    paso('CASO 1b: otro miembro (no dueño, con GESTIONAR_VIAJES) tambien crea → 201', r2.status === 201, r2s(r2));
     ctx.L2 = r2.data;
     const lista = await listarLugares(P1, A);
     paso(

@@ -17,7 +17,7 @@ import {
   ESTADOS_TERMINALES,
   ESTADOS_EN_PARADA_INTERNO,
 } from '../services/estado-viaje.service.js';
-import { salasDeViaje, salaOrganizacion } from './salas.js';
+import { salasDeViaje, salaViajesOrganizacion } from './salas.js';
 import { precioEnVivo } from '../services/precio.service.js';
 import { relimpiarSiCerrado } from '../services/cancelacion.service.js';
 import { reportarError } from '../config/sentry.js';
@@ -185,7 +185,7 @@ export function registrarHandlersGPS(socket, io) {
         const costo = precioEnVivo(viaje, acumulado, new Date());
         // Viaje interno: SOLO a la sala de la PyME (el chofer no ve precios y
         // nadie entra a viaje:{id} de un interno). Legacy: viaje:{id}.
-        const salasCosto = viaje.id_organizacion !== null ? [salaOrganizacion(viaje.id_organizacion)] : salas;
+        const salasCosto = viaje.id_organizacion !== null ? [salaViajesOrganizacion(viaje.id_organizacion)] : salas;
         io.to(salasCosto).emit('costo:actualizar', { id_viaje, ...costo });
       }
 

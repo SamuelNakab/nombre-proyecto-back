@@ -1,8 +1,8 @@
 // HTTP del ciclo del viaje INTERNO (Paso 2): Zod + respuesta. La logica vive en
 // viaje-interno.service.js.
 //
-// - PyME:   /api/organizaciones/:id/viajes...   (requireMiembro deja
-//           req.id_organizacion; cualquier miembro activo)
+// - PyME:   /api/organizaciones/:id/viajes...   (requierePermiso deja
+//           req.id_organizacion; VER_VIAJES lee, GESTIONAR_VIAJES cambia)
 // - Chofer: /api/choferes/viajes...             (rol CONDUCTOR)
 //
 // Ciclo por parada (Paso 3): la llegada a cada parada se confirma con

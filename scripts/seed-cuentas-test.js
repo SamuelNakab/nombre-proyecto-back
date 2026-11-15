@@ -90,7 +90,7 @@ async function asegurarDb(c, uid) {
 //      los secrets de GitHub), CLIENTE. Si ya existe en Firebase NO se le toca la
 //      password: es la del secret.
 //   2. La "PyME E2E" (CUIT fijo de prueba), ACTIVA, con el usuario e2e como
-//      RESPONSABLE.
+//      DUEÑO (id_dueno) y RESPONSABLE (coherencia para el codigo viejo).
 //   3. Un chofer (chofer-e2e@test.com) con vinculo ACTIVO a esa PyME y un
 //      vehiculo propio con FRAGIL (la condicion que pide el test). Nadie se
 //      loguea con el: password aleatoria.
@@ -160,7 +160,7 @@ async function seedE2E() {
   }
   console.log(`  ${email.padEnd(28)} CLIENTE   firebase: ${fb.accion.padEnd(28)} db: id ${usuario.id_usuario}`);
 
-  // 2. PyME E2E, ACTIVA, con el usuario como RESPONSABLE.
+  // 2. PyME E2E, ACTIVA, con el usuario como DUEÑO (y RESPONSABLE).
   let org = await prisma.organizacion.findFirst({ where: { cuit: E2E_CUIT } });
   if (!org) {
     org = await prisma.organizacion.create({ data: { nombre: E2E_PYME, cuit: E2E_CUIT, estado: 'ACTIVA' } });
@@ -186,7 +186,10 @@ async function seedE2E() {
   } else if (propia.rol !== 'RESPONSABLE') {
     await prisma.miembroOrganizacion.update({ where: { id_miembro: propia.id_miembro }, data: { rol: 'RESPONSABLE' } });
   }
-  console.log(`  ${E2E_PYME.padEnd(28)} PyME      id ${org.id_organizacion}, CUIT ${E2E_CUIT}, ACTIVA, responsable ${email}`);
+  if (org.id_dueno !== usuario.id_usuario) {
+    await prisma.organizacion.update({ where: { id_organizacion: org.id_organizacion }, data: { id_dueno: usuario.id_usuario } });
+  }
+  console.log(`  ${E2E_PYME.padEnd(28)} PyME      id ${org.id_organizacion}, CUIT ${E2E_CUIT}, ACTIVA, dueño ${email}`);
 
   // 3. Chofer vinculado con vehiculo FRAGIL.
   const fbChofer = await asegurarFirebaseSinTocar(E2E_CHOFER.email, randomBytes(24).toString('base64url'));

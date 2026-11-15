@@ -87,11 +87,26 @@ enum EstadoOrganizacion {
   SUSPENDIDA
 }
 
-// Va a crecer (roles intermedios). La regla "siempre al menos un RESPONSABLE
-// activo" vive en organizacion.service.js.
+// Desde "Dueño y permisos" el codigo nuevo NO autoriza por esto: solo se
+// mantiene COHERENTE para el codigo viejo de production mientras la DB este
+// compartida (dueño = RESPONSABLE, el resto = MIEMBRO). Ver permisos.js.
 enum RolMiembro {
   RESPONSABLE
   MIEMBRO
+}
+
+// Historial de cambios de dueño / permisos de una PyME
+// (historial_permisos_organizacion).
+enum AccionPermisoOrganizacion {
+  CREAR
+  INVITAR
+  CANJE
+  PERMISOS
+  SACAR
+  IRSE
+  TRANSFERIR
+  REASIGNAR_ADMIN
+  DUENO_PEREZOSO
 }
 
 enum MotivoBajaMiembro {
@@ -317,17 +332,23 @@ model Organizacion {
   // no la declara. null = no configurado (el calculo usa false). Editable por
   // un RESPONSABLE.
   factura_a_por_defecto Boolean?
+  // Dueño y permisos: el UNICO dueño (id_usuario). Sin FK (criterio de
+  // baja_por_id_usuario). null o con la membresia inactiva = huerfano: se
+  // resuelve PEREZOSO (acceso-organizacion.service.js).
+  id_dueno              Int?
   creado_en             DateTime           @default(now())
   actualizado_en        DateTime           @updatedAt
 
-  miembros     MiembroOrganizacion[]
-  invitaciones Invitacion[]
-  choferes     VinculoChofer[]
+  miembros           MiembroOrganizacion[]
+  invitaciones       Invitacion[]
+  choferes           VinculoChofer[]
   // Back-relation, NO una columna: la FK vive en viajes.id_organizacion.
-  viajes       Viaje[]
+  viajes             Viaje[]
   // Back-relations (Paso 4), NO columnas.
-  lugares      Lugar[]
-  series       SerieViaje[]
+  lugares            Lugar[]
+  series             SerieViaje[]
+  // Back-relation (Dueño y permisos), NO una columna.
+  historial_permisos HistorialPermisoOrganizacion[]
 
   @@map("organizaciones")
 }
@@ -436,17 +457,22 @@ model SerieViaje {
 // ─────────────────────────────────────────────
 
 model MiembroOrganizacion {
-  id_miembro          Int                @id @default(autoincrement())
-  id_organizacion     Int
-  id_usuario          Int
-  rol                 RolMiembro         @default(MIEMBRO)
-  activo              Boolean            @default(true)
-  fecha_alta          DateTime           @default(now())
-  fecha_baja          DateTime?
-  motivo_baja         MotivoBajaMiembro?
+  id_miembro               Int                @id @default(autoincrement())
+  id_organizacion          Int
+  id_usuario               Int
+  rol                      RolMiembro         @default(MIEMBRO)
+  activo                   Boolean            @default(true)
+  fecha_alta               DateTime           @default(now())
+  fecha_baja               DateTime?
+  motivo_baja              MotivoBajaMiembro?
   // Quien dio la baja (el mismo usuario si se fue). Sin FK, mismo criterio que
   // historial_estado_viaje.id_usuario.
-  baja_por_id_usuario Int?
+  baja_por_id_usuario      Int?
+  // Dueño y permisos: TEXT[] validado contra la lista de permisos.js (NO es un
+  // enum de la base). Vacio = sin permisos (fail-closed). permisos_actualizados_en
+  // la setea TODO el codigo nuevo; null = fila del codigo viejo (backfill).
+  permisos                 String[]           @default([])
+  permisos_actualizados_en DateTime?
 
   organizacion Organizacion @relation(fields: [id_organizacion], references: [id_organizacion])
   usuario      Usuario      @relation(fields: [id_usuario], references: [id_usuario])
@@ -474,11 +500,40 @@ model Invitacion {
   usada_por_id_usuario    Int?
   fecha_revocacion        DateTime?
   revocada_por_id_usuario Int?
+  // Permisos con los que nace la membresia al canjear (solo MIEMBRO). Como en
+  // la base solo esta el hash del codigo, no se pueden alterar. Vacio en las
+  // invitaciones del codigo viejo -> membresia SIN permisos (fail-closed).
+  permisos                String[]       @default([])
 
   organizacion Organizacion @relation(fields: [id_organizacion], references: [id_organizacion])
 
   @@index([id_organizacion])
   @@map("invitaciones")
+}
+
+// ─────────────────────────────────────────────
+// HISTORIAL DE PERMISOS (Dueño y permisos)
+// Una fila por cambio de dueño / permisos / membresia, escrita en la MISMA
+// transaccion que el cambio. antes / despues = { es_dueno, permisos }. Sin FK a
+// usuarios (criterio de historial_estado_viaje). FK a organizaciones CASCADE: el
+// codigo viejo (y la limpieza de tests) borra PyMEs sin conocer esta tabla.
+// ─────────────────────────────────────────────
+
+model HistorialPermisoOrganizacion {
+  id_historial        Int                       @id @default(autoincrement())
+  id_organizacion     Int
+  id_usuario_afectado Int?
+  id_actor            Int?
+  accion              AccionPermisoOrganizacion
+  id_invitacion       Int?
+  antes               Json?
+  despues             Json?
+  fecha               DateTime                  @default(now())
+
+  organizacion Organizacion @relation(fields: [id_organizacion], references: [id_organizacion], onDelete: Cascade)
+
+  @@index([id_organizacion, fecha])
+  @@map("historial_permisos_organizacion")
 }
 
 // ─────────────────────────────────────────────
@@ -815,6 +870,8 @@ model Viaje {
   precio_pagado       PrecioPagadoViaje?
 
   @@index([id_organizacion, estado])
+  // Analytics: PyME + rango de fecha_programada (bounds UTC, sargable).
+  @@index([id_organizacion, fecha_programada])
   @@index([id_serie])
   @@map("viajes")
 }
@@ -919,6 +976,9 @@ model Parada {
   viaje Viaje  @relation(fields: [id_viaje], references: [id_viaje])
   lugar Lugar? @relation(fields: [id_lugar], references: [id_lugar], onDelete: SetNull)
 
+  // Analytics (primera / ultima parada de cada viaje) y toda lectura de las
+  // paradas de un viaje: hasta ahora no habia indice sobre id_viaje.
+  @@index([id_viaje, orden])
   @@map("paradas")
 }
 

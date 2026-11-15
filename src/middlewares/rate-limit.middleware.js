@@ -112,8 +112,8 @@ export function crearLimiter(nombre, { que = 'solicitudes' } = {}) {
 }
 
 // GENERAL va en app.js (despues de /health). Los demas, en las rutas: los de
-// usuario DESPUES de verificarToken (y de requireMiembro, asi un no-miembro sigue
-// recibiendo su 403).
+// usuario DESPUES de verificarToken (y del requisito de la PyME, asi un no-miembro o
+// alguien sin permiso sigue recibiendo su 403).
 export const limitarGeneral = crearLimiter('GENERAL');
 export const limitarRegistro = crearLimiter('REGISTRO', { que: 'cuentas creadas desde esta conexión' });
 export const limitarMaps = crearLimiter('MAPS', { que: 'solicitudes que calculan rutas' });

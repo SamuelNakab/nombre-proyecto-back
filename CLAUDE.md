@@ -81,6 +81,13 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   en Redis, una por serie, nunca bloquea, kill switch PEAJES_GOOGLE_HABILITADO,
   multiplicador por servicio, PyME > Google > 0) y las paradas del chofer por
   LISTA BLANCA COMPLETO. Ver "Precio v2 — Peajes de Google".
+- DUEÑO Y PERMISOS: dueño unico por PyME (transferir, reasignacion del admin,
+  dueño huerfano perezoso), permisos por miembro (VER_VIAJES, GESTIONAR_VIAJES,
+  ANALYTICS, CHOFERES) denegados por defecto con un requisito por ruta verificado
+  por test, sala de socket de VIAJES por permiso, historial de permisos,
+  desvinculacion segura (vista previa + 409 con viaje en curso) y analytics de la
+  PyME COMPLETO. Reemplaza RESPONSABLE / MIEMBRO para autorizar. Ver "Dueño y
+  permisos".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -165,6 +172,17 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   peajes_google_incompleto BOOLEAN) y 1 en paradas (peajes_google_tramo
   INTEGER). Sin enums (FuentePeajes.GOOGLE ya existia), indices ni FKs.
   Revisado con el mismo migrate diff: solo ADD COLUMN.
+- Dueño y permisos: 1 enum NUEVO (AccionPermisoOrganizacion), columnas
+  organizaciones.id_dueno (INTEGER, sin FK), miembros_organizacion.permisos
+  (TEXT[] DEFAULT '{}') + permisos_actualizados_en (TIMESTAMP), invitaciones.permisos
+  (TEXT[] DEFAULT '{}'), 1 tabla nueva (historial_permisos_organizacion con indice
+  (id_organizacion, fecha) y FK a organizaciones ON DELETE CASCADE) y 2 indices
+  nuevos: viajes(id_organizacion, fecha_programada) y paradas(id_viaje, orden)
+  (CREATE INDEX sin CONCURRENTLY: con 166 viajes / 358 paradas el lock dura ms).
+  Revisado con el mismo migrate diff: solo CREATE TYPE, ADD COLUMN, CREATE TABLE /
+  INDEX y la FK de la tabla nueva. OJO: Prisma genera los TEXT[] SIN NOT NULL: la
+  columna acepta NULL y el codigo lo trata como [] (normalizarPermisos + COALESCE
+  en obtenerAcceso). db push corrido por Samuel el 15-11-2026.
 - OJO con relajar un NOT NULL mientras la DB esta compartida: es compatible
   para ESCRIBIR, pero el Prisma VIEJO (production antes del merge a main) TIRA
   al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios, que
@@ -195,13 +213,14 @@ Todavia no esta conectada a viajes: eso es el Paso 2.
   nuevo los usa: la PyME es Organizacion.
 - CLIENTE huerfano (sin membresia activa): en lo nuevo solo puede crear una PyME
   o canjear un codigo de MIEMBRO. Todo /api/organizaciones/:id/* pasa por
-  requireMiembro -> 403 "No perteneces a esta PyME", exista o no la PyME.
+  un requisito de PyME (requiereMiembro / requiereDueno / requierePermiso, ver
+  "Dueño y permisos") -> 403 "No perteneces a esta PyME", exista o no la PyME.
 - CONDUCTOR sin vinculos: solo canjea codigos de CHOFER (GET
   mis-organizaciones le devuelve []).
-- NO existe endpoint para borrar la cuenta (ni en auth ni en admin), asi que no
-  hubo que bloquearlo para el ultimo responsable. Si se crea, TIENE que negarse
-  mientras el usuario sea el ultimo responsable activo de su PyME (reusar
-  darDeBaja / la cuenta de responsables de organizacion.service.js).
+- NO existe endpoint para borrar la cuenta (ni en auth ni en admin). Si se crea,
+  TIENE que negarse mientras el usuario sea el DUEÑO de una PyME activa (primero
+  transfiere). Tampoco existe "borrar PyME" (Tarea 4): solo el dueño, con la PyME
+  bloqueada.
 
 ### Modelos (prisma/schema.prisma)
 - Organizacion: nombre, cuit (normalizado, 11 digitos), razon_social?,
@@ -230,7 +249,7 @@ interactiva (OPCIONES_TX: maxWait 10s, timeout 20s):
 | Invariante                                   | Lock                                          | Operaciones                   |
 |----------------------------------------------|-----------------------------------------------|-------------------------------|
 | Una sola PyME activa por usuario (MAX_ORGANIZACIONES_POR_USUARIO, default 1) | SELECT ... FROM usuarios FOR UPDATE (fila del actor) | crear PyME, canjear           |
-| Toda PyME tiene >= 1 RESPONSABLE activo      | SELECT ... FROM organizaciones FOR UPDATE      | cambiar rol, eliminar, irse   |
+| Toda PyME tiene exactamente un dueño activo (antes: >= 1 RESPONSABLE) | SELECT ... FROM organizaciones FOR UPDATE      | permisos, eliminar, irse, transferir, editar, invitaciones de MIEMBRO, admin, dueño perezoso |
 | CUIT unico entre PyMEs                       | pg_advisory_xact_lock(hashtext('org-cuit:'+cuit)) | crear, editar              |
 | Un codigo se usa una sola vez                | updateMany condicionado a pendiente, en la MISMA tx que crea la membresia/vinculo | canjear |
 
@@ -251,12 +270,9 @@ interactiva (OPCIONES_TX: maxWait 10s, timeout 20s):
   codigo.
 
 ### Permisos
-- Solo RESPONSABLE: generar y revocar codigos de MIEMBRO, eliminar miembros,
-  editar la PyME, cambiar roles (promover / degradar, incluido a si mismo).
-- Cualquier miembro activo: ver la PyME, sus miembros activos y las
-  invitaciones pendientes; generar y revocar codigos de CHOFER; listar choferes
-  y desvincularlos; irse.
-- Cualquier miembro se va solo, salvo el ultimo responsable (409).
+REEMPLAZADO por "Dueño y permisos": un dueño unico y permisos por miembro. Lo de
+abajo sobre RESPONSABLE describe el Paso 1 original; la columna rol solo se
+mantiene coherente para el codigo viejo de production.
 
 ### Invitaciones — src/services/invitacion.service.js
 - Codigo de 10 caracteres con crypto.randomInt sobre el alfabeto sin ambiguos
@@ -316,8 +332,8 @@ interactiva (OPCIONES_TX: maxWait 10s, timeout 20s):
 - Usar metodo_cobro / parametros_cobro del vinculo en el calculo del precio
   (hoy el viaje solo COPIA metodo_cobro del vinculo; el precio es el calculo de
   siempre).
-- Cuando se agregue un endpoint de borrar cuenta: bloquearlo para el ultimo
-  responsable (ver "Cuentas").
+- Cuando se agregue un endpoint de borrar cuenta: bloquearlo para el dueño (ver
+  "Cuentas" y "Dueño y permisos").
 - Transiciones de Organizacion.estado (TRIAL / ACTIVA / SUSPENDIDA): Paso 5.
   Hoy SUSPENDIDA ya bloquea crear / editar / reasignar viajes (403).
 - Los campos legacy Cliente.cuit / nombre_empresa / direccion_principal se
@@ -427,7 +443,7 @@ planeada best-effort, timer de vencimiento, viaje:asignado al chofer y a la PyME
   POST /api/viajes/:id/confirmar-parada. PATCH /api/viajes/:id/estado da 400 en
   un viaje interno. El GPS sigue por el socket conductor:ubicacion.
 
-### PyME — /api/organizaciones/:id/viajes (requireMiembro)
+### PyME — /api/organizaciones/:id/viajes (leer: VER_VIAJES; cambiar: GESTIONAR_VIAJES)
 - GET lista (grupo activos | en_curso | historial, o estado=) y GET detalle.
   Scoping SIEMPRE por id_organizacion, nunca por usuario. Viaje de otra PyME ->
   404 (no se filtran ids).
@@ -476,7 +492,9 @@ cambios (el viaje legacy sigue sin cambiar de estado). Un solo campo para el fro
 ### Desvinculacion
 desvincularChofer, en UNA transaccion: corta el vinculo (lock) -> SELECT ...
 FOR UPDATE de los viajes no finales de ese chofer con ESA PyME -> CANCELADO con
-causa DESVINCULACION, incluso uno en curso. Fuera de la tx: historial (origen
+causa DESVINCULACION. Desde "Dueño y permisos", si uno esta EN CURSO -> 409
+{ error, en_curso } y rollback (vista previa y carrera con iniciar en esa
+seccion). Fuera de la tx: historial (origen
 del actor), timers, limpiarViajeActivo y viaje:cancelado a la PyME y al chofer.
 Los viajes del chofer con OTRAS PyMEs no se tocan. Desde el Paso 4, en la MISMA
 tx (despues del vinculo, antes de los viajes) las series ACTIVAS de ese chofer
@@ -485,9 +503,10 @@ exactamente las que cambio, aunque un cancelar serie se cruce); devuelve
 { viajes_cancelados, series_borradas }.
 
 ### Salas de socket
-organizacion:{id} = miembros ACTIVOS. Al conectarse, un CLIENTE entra a las de
-sus membresias; se sincroniza (sincronizarSalaOrganizacion) al crear la PyME,
-canjear un codigo MIEMBRO, salir y ser eliminado. El chofer recibe lo suyo por
+organizacion:{id}:viajes = el dueño y los miembros ACTIVOS con VER_VIAJES (desde
+"Dueño y permisos"; antes organizacion:{id} con todos los miembros). Al
+conectarse, un CLIENTE entra segun la base y re-lee; sincronizarSalasMiembro lo
+mantiene (crear, canjear, permisos, transferir, sacar, irse, admin). El chofer recibe lo suyo por
 usuario:{id}. Ver "Eventos WebSocket".
 
 ### Carrera con un ping GPS en vuelo (arreglada en este paso)
@@ -713,8 +732,8 @@ src/services/serie.service.js + controllers/series.controller.js;
 src/services/serie-fechas.js (PURO: fechas y zona horaria);
 src/services/limite-concurrencia.js (PURO: ejecutarConLimite);
 src/services/vista-parada.js (PURO: que ve cada uno de una parada). Rutas bajo
-/api/organizaciones/:id/{lugares,series}, cualquier miembro activo
-(requireMiembro). Recurso de otra PyME -> 404.
+/api/organizaciones/:id/{lugares,series}: leer con VER_VIAJES, crear / editar /
+borrar / cancelar con GESTIONAR_VIAJES (requierePermiso). Recurso de otra PyME -> 404.
 
 ### Tope GLOBAL de paradas — MAX_PARADAS_POR_VIAJE (default 10)
 Vive en schemaParadas (viaje-validacion.js), asi vale para TODO lo que lo usa:
@@ -1194,7 +1213,7 @@ cache de src/sockets/auth.socket.js.
   | INVITACIONES | usuario | 30 / 1 h | crear codigo (el canje sigue con el suyo, 5 / 15 min, que ahora manda Retry-After) |
   | SOCKET_IP | IP | 300 / 60 s | handshake, antes de autenticar |
   | SOCKET_USUARIO | uid | 30 / 60 s | handshake, despues de verifyIdToken y antes de la DB |
-  Los por usuario van despues de verificarToken y de requireMiembro.
+  Los por usuario van despues de verificarToken y del requisito de la PyME.
 - 429 { error: "Demasiadas <que>. Probá de nuevo en N segundos|minutos." } +
   Retry-After + RateLimit / RateLimit-Policy (draft-7).
 - Handshake: SOCKET_IP esta pensado para CGNAT (un celular que reconecta con el
@@ -1369,7 +1388,7 @@ precio-pagado-reglas.js + precio-pagado.service.js + precio-pagado.controller.js
   guardados (manejo_estimado_horas / distancia_estimada_km); si no, el precio sale
   de la fila. La regla de reconfirmacion no cambio.
 - POST /api/organizaciones/:id/viajes/estimar-precio: el mismo calculo, sin
-  escribir; requireMiembro + limitarMaps; SUSPENDIDA -> 403 (no gasta Google).
+  escribir; requierePermiso(GESTIONAR_VIAJES) + limitarMaps; SUSPENDIDA -> 403 (no gasta Google).
 
 ### Precio v2 — Peajes de Google
 Se calculan con Google aceptando el SKU Enterprise (extraComputations TOLLS es
@@ -1564,6 +1583,187 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js):
 - Usar metodo_cobro / parametros_cobro del vinculo (sigue pendiente del Paso 1).
 - Los datos personales de la auditoria (legacy).
 - Hacer atomico el acumulado GPS (Lua) si los pings se vuelven mas frecuentes.
+
+## Dueño y permisos
+
+Reemplaza los roles RESPONSABLE / MIEMBRO (promover / degradar) por un DUEÑO
+unico y PERMISOS por miembro. DENEGADO POR DEFECTO: todo se decide en el backend
+leyendo la base en cada pedido; un error del front no expone nada.
+
+Archivos: src/services/permisos.js (PURO: lista, permisosEfectivos,
+normalizarPermisos, elegirDuenoHuerfano, schemaPermisos, mensajes),
+src/services/acceso-organizacion.service.js (obtenerAcceso, dueño huerfano,
+exigirDuenoEnTx, bloquearOrganizacion, historial), src/services/tx-opciones.js
+(OPCIONES_TX, re-exportado por organizacion.service), organizacion.middleware.js
+(los requisitos), src/middlewares/requisitos.js (+ test del router),
+src/sockets/salas.js (sala de viajes y sincronizarSalasMiembro),
+analytics-rango.js (PURO) + analytics.service.js + analytics.controller.js,
+scripts/test-permisos.js, scripts/backfill-permisos.js.
+
+### Dueño
+- Organizacion.id_dueno (INT, sin FK). El creador queda dueño en la MISMA tx que
+  crea la PyME. Tiene todos los permisos siempre (permisosEfectivos) y no se le
+  pueden quitar (PUT permisos al dueño -> 400).
+- Solo el dueño: dar / quitar permisos, invitar (MIEMBRO) y sacar miembros, editar
+  la PyME (nombre, CUIT, razon social, direccion, factura_a_por_defecto), ver el
+  historial y transferir. REGLA: el dueño es quien va a gestionar la SUSCRIPCION
+  del Paso 5 (Organizacion.estado TRIAL / ACTIVA / SUSPENDIDA).
+- No se puede ir ni sacarse a si mismo: 409 "Sos el dueño de esta PyME: transferí
+  la propiedad antes de irte." (irse lo chequea ADENTRO de la tx con la PyME
+  bloqueada: si le estan transfiriendo en ese instante, o gana la transferencia y
+  el irse da 409, o gana el irse y la transferencia da 404).
+- Transferir (POST /:id/transferir { id_usuario }): lock de la PyME +
+  exigirDuenoEnTx + updateMany condicionado a id_dueno = actor (409 si pierde). El
+  anterior queda MIEMBRO con TODOS los permisos (permisos_actualizados_en = ahora).
+  id_dueno es UNA columna: nunca 0 ni 2 dueños.
+- Admin: PUT /api/admin/organizaciones/:id/dueno { id_usuario } (miembro activo),
+  misma atomicidad (updateMany condicionado al dueño leido); el anterior, si sigue
+  activo, queda con todos los permisos.
+- DUEÑO HUERFANO (id_dueno null o su membresia inactiva; lo puede dejar el codigo
+  VIEJO de production mientras la DB este compartida): obtenerAcceso lo resuelve
+  PEREZOSO antes de contestar (resolverDuenoHuerfano: lock de la PyME, re-lee,
+  RESPONSABLE activo mas antiguo; si no hay, el miembro activo mas antiguo;
+  updateMany condicionado al id_dueno leido; historial DUENO_PEREZOSO; despues
+  sincroniza sus salas). Dos pedidos a la vez: una sola resolucion.
+- Re-chequeo del dueño DENTRO de la tx en editar, permisos, sacar, transferir,
+  invitaciones y revocaciones de MIEMBRO: si ya no es dueño -> 409 "Ya no sos el
+  dueño de esta PyME: la propiedad cambió mientras se procesaba tu pedido" (el
+  middleware ya dijo que lo era: perder adentro es una carrera).
+- Columna rol COHERENTE para el codigo viejo (coherenciaRoles): dueño =
+  RESPONSABLE, el resto = MIEMBRO, en crear, canjear, transferir, admin y dueño
+  perezoso. El codigo nuevo NO la usa para autorizar. RolMiembro no se toco.
+
+### Permisos — TEXT[] validado contra la lista (NO enum de la base)
+| Permiso | Habilita |
+|---|---|
+| VER_VIAJES | leer viajes (listas, detalle, costo en vivo, remito, precio pagado y pendientes), lugares y series en lectura, y la SALA de viajes |
+| GESTIONAR_VIAJES | todo lo que cambia (crear / editar / reasignar / cancelar / finalizar, estimar-precio, lugares, series, cargar precio pagado) y listar choferes. INCLUYE VER_VIAJES (permisosEfectivos) |
+| ANALYTICS | GET /:id/analytics (sin VER_VIAJES) |
+| CHOFERES | codigos de CHOFER (crear / listar / revocar), listar choferes, desvincular (con vista previa) |
+| (ninguno) | GET /:id (nombre, dueño) y GET /:id/miembros. Nada mas |
+- FAIL-CLOSED al leer: normalizarPermisos descarta NULL (la columna lo acepta en
+  la base: Prisma genera TEXT[] sin NOT NULL), no-arrays, desconocidos y
+  repetidos; obtenerAcceso ademas hace COALESCE(m.permisos, '{}'). Cubierto por
+  unitarios (permisos.test, acceso-organizacion.service.test) y test-permisos 2d/2e.
+- Al escribir: schemaPermisos (valores desconocidos -> 400 "Permiso desconocido.
+  Valores válidos: ..."), se guarda normalizado (orden canonico).
+- Invitacion.permisos: los elige el dueño al invitar MIEMBRO (default VER_VIAJES +
+  ANALYTICS; `permisos` con tipo CHOFER -> 400). Como en la base solo esta el hash
+  del codigo, no se pueden alterar. Una invitacion vieja (vacia / NULL) da una
+  membresia SIN permisos. Canjear: membresia con esos permisos +
+  permisos_actualizados_en.
+- GET /:id: datos fiscales (cuit, razon_social, direccion, factura_a_por_defecto,
+  actualizado_en) solo dueño o GESTIONAR_VIAJES. GET /:id/miembros: email y
+  telefono solo el dueño. es_dueno, mis_permisos (efectivos) y mi_rol DERIVADO
+  (dueño -> RESPONSABLE) en GET /:id, crear, editar, canje y /me.organizacion.
+
+### Requisitos — un requisito por ruta, verificado
+- requiereMiembro / requiereDueno() / requierePermiso(...p) (alcanza con uno; el
+  403 es el mensaje del primero) / requiereAccesoInvitaciones (dueño o CHOFERES;
+  el TIPO lo decide el controller / servicio) / requiereVinculoChofer (chofer, en
+  /api/choferes/mis-organizaciones/:id/desvinculacion). Cada uno con fn.requisito,
+  lee de la base (obtenerAcceso: UNA query) y deja req.acceso = { es_dueno,
+  permisos } + req.id_organizacion. requireRol suma fn.roles.
+- src/middlewares/requisitos.test.js recorre organizaciones.routes y FALLA si una
+  ruta no declara exactamente un requisito (unica excepcion: POST /), mas la ruta
+  nueva de chofer (VINCULO_CHOFER) y la de admin (router detras de
+  requireRol('ADMIN')). Tiene un router de prueba que tiene que dar rojo.
+- 403 nuevos (contrato, iguales en API.md): "Solo el dueño de la PyME puede hacer
+  esto", "No tenés permiso para ver los viajes de esta PyME", "... gestionar los
+  viajes ...", "... ver los analytics ...", "... gestionar los choferes ...". "No
+  perteneces a esta PyME" sin cambios. Crear invitacion valida el TIPO y su
+  permiso ANTES que el resto del body (quien no puede, recibe su 403).
+- Los permisos de VIAJES se chequean al inicio del pedido (un pedido en vuelo
+  cuando se quita el permiso termina); solo lo del dueño se re-chequea en la tx.
+
+### Sockets — sala de VIAJES de la PyME
+- salaViajesOrganizacion = `organizacion:{id}:viajes`: solo el dueño y miembros con
+  VER_VIAJES. TODOS los emits que iban a organizacion:{id} van ahi (son todos de
+  viajes / series / tracking). Nadie entra ya a organizacion:{id}.
+- Conexion (unirSalasPyme): une segun obtenerAcceso y DESPUES re-lee una vez y saca
+  lo que no corresponda (un cambio de permisos commiteado entre la lectura y el
+  join). Ventana residual de ms entre el join y el re-read.
+- sincronizarSalasMiembro(io, id_usuario, id_organizacion): lee la base, une o saca
+  TODOS los sockets del usuario y emite a usuario:{id}
+  organizacion:permisos_actualizados { id_organizacion, es_dueno, permisos } (o
+  { id_organizacion, miembro: false }). Cola en memoria POR USUARIO (dos syncs del
+  mismo usuario se aplican en orden). Se llama despues del commit de: crear,
+  canjear, permisos, transferir (los dos), sacar, irse, admin y dueño perezoso.
+  Misma limitacion de un solo proceso que los timers.
+
+### Historial — historial_permisos_organizacion
+Una fila por cambio, en la MISMA tx (si el insert falla, el cambio se deshace; es
+auditoria, a diferencia del historial de estados): accion CREAR | INVITAR |
+CANJE | PERMISOS | SACAR | IRSE | TRANSFERIR (2 filas) | REASIGNAR_ADMIN |
+DUENO_PEREZOSO, afectado, actor (null = sistema), id_invitacion, antes / despues
+{ es_dueno, permisos efectivos } (null al entrar / salir). GET /:id/permisos/
+historial (dueño), paginado (page, limit <= 100). Revocar invitacion NO deja fila
+(no esta en el enum).
+
+### Desvinculacion segura
+- Vista previa (no escribe salvo los perezosos): GET
+  /api/organizaciones/:id/choferes/:idConductor/desvinculacion (CHOFERES) y GET
+  /api/choferes/mis-organizaciones/:id/desvinculacion (el chofer) -> {
+  viajes_a_cancelar, en_curso, series_a_borrar }.
+- desvincularChofer: si entre las filas que bloquea (FOR UPDATE) hay una EN CURSO
+  -> 409 { error, en_curso } y ROLLBACK (vinculo y series intactos), desde los dos
+  lados, con su mensaje (MENSAJE_EN_CURSO). El resto no cambio.
+- Carrera con iniciar (que toma chofer -> viaje; la unica fila compartida es la del
+  viaje): si iniciar commiteo antes, el FOR UPDATE espera, re-evalua sobre la
+  version nueva y la ve CARGANDO -> 409; si desvincular bloqueo antes, cancela y el
+  updateMany de iniciar (estado CONFIRMADO) matchea 0 -> 409 de iniciar. Cubierto
+  por test-viaje-interno 17f (gana uno; nunca un viaje en curso con el chofer
+  desvinculado).
+
+### Analytics — GET /:id/analytics?desde=&hasta=&agrupar= (ANALYTICS)
+- Solo agregados SQL scopeados por id_organizacion, 4 queries en paralelo
+  (resumen actual + anterior en una, por dia y estado, GROUPING SETS de zona /
+  servicio / chofer, fletes extremos) con limites UTC sargables sobre el indice
+  viajes(id_organizacion, fecha_programada); paradas(id_viaje, orden) para la
+  primera / ultima parada. Corre los perezosos antes (como las listas).
+- OJO: las columnas son TIMESTAMP (UTC, sin zona) y Prisma manda un Date de
+  $queryRaw como TIMESTAMPTZ: comparado tal cual, Postgres castea la columna y el
+  rango NO es Index Cond. Por eso los limites van como
+  (${fecha}::timestamptz AT TIME ZONE 'UTC'). EXPLAIN del 15-11-2026 (202 viajes):
+  resumen "Todo" 0,5 ms (seq scan elegido por tamaño); un dia con seqscan off ->
+  Index Cond (id_organizacion, fecha_programada >= .., < ..) sobre el indice nuevo;
+  las 4 queries en paralelo ~110 ms en caliente (~500 ms con conexiones en frio).
+- Rango (analytics-rango.js): fechas locales inclusivas; sin desde = desde la
+  creacion ("Todo", periodo_anterior null); sin hasta = hoy; sin nada = mes
+  actual completo. agrupar dia | semana (bloques de 7 desde `desde`, NO lunes) |
+  mes (calendario recortado); default <=14 dia, <=92 semana; tope 400 buckets.
+- Gasto de un FINALIZADO = precio pagado si existe, si no precio_real (redondeado);
+  sin ninguno = sin_dato (fuera del total y del promedio). puntualidad sobre los
+  iniciados (todo 0 sin iniciados, nunca null). duracion_promedio_min excluye peon
+  no medido. flete_mas_caro / barato: id_viaje / origen / destino SOLO con
+  VER_VIAJES (sin el ni se consultan; claves ausentes). Alertas: no (llegan con
+  notificaciones). Forma exacta en API.md.
+
+GUARDS VERIFICADOS REVIRTIENDOLOS:
+| Guard | Caso que se pone en rojo sin el |
+|-------|---------------------------------|
+| transferir: lock + exigirDuenoEnTx + updateMany condicionado a id_dueno | test-permisos 6a (200,200 en las 5 rondas) |
+| cambiar permisos: exigirDuenoEnTx en la tx | test-permisos 6b (200,200 con el PERMISOS despues de la transferencia, 8/8) |
+| dueño huerfano: lock + updateMany condicionado al id_dueno leido | test-permisos 6e (2 filas DUENO_PEREZOSO por ronda) |
+| desvincular: 409 con viaje en curso | test-permisos 8c (200 y cancela el viaje en curso) |
+| irse: "es el dueño" adentro de la tx | test-identidad 10a (200,200: un dueño que se fue) |
+| conexion: re-lectura despues del join | salas.test.js (2 en rojo) |
+| un requisito por ruta | requisitos.test.js (router de prueba) |
+
+### Backfill — scripts/backfill-permisos.js (--dry-run)
+Idempotente, una tx por PyME con su lock y su historial: id_dueno huerfano -> el
+RESPONSABLE activo mas antiguo (o el miembro mas antiguo); RESPONSABLE no dueños ->
+MIEMBRO; activos no dueños con permisos_actualizados_en null -> TODOS. Lo corre
+Samuel UNA vez, DESPUES del deploy de main (antes, una membresia del canje del
+codigo viejo recibiria todos los permisos en una segunda corrida). Dry-run del
+15-11-2026: 35 PyMEs, todas sin id_dueno.
+
+### PENDIENTES
+- Correr el backfill despues del deploy de main.
+- "Borrar PyME" (Tarea 4): solo el dueño, con la PyME bloqueada; y borrar cuenta:
+  negarlo mientras el usuario sea dueño de una PyME activa.
+- Historial de revocar invitaciones, si se quiere (hoy no esta en el enum).
+- Cupo de series por PyME y la cache de auth (siguen de la Tarea 6).
 
 ## Maquina de estados — src/services/estado-viaje.service.js
 Hay DOS ciclos con su tabla cada uno: TRANSICIONES (este, el LEGACY del
@@ -1982,7 +2182,7 @@ PyME es CLIENTE.
 | 17 | cancelar (chofer / PyME)   | viaje-interno.service.js  | -> CANCELADO                                  | CONDUCTOR/CLIENTE |
 | 18 | reasignarViaje / editarViaje | viaje-interno.service.js | CONFIRMADO -> ASIGNADO (ASIGNADO -> ASIGNADO: SIN fila) | CLIENTE  |
 | 19 | vencerViajeInterno         | vencimiento.service.js    | ASIGNADO / CONFIRMADO -> VENCIDO              | SISTEMA           |
-| 20 | desvincularChofer          | vinculo-chofer.service.js | no final -> CANCELADO (uno por viaje)         | CLIENTE o CONDUCTOR |
+| 20 | desvincularChofer          | vinculo-chofer.service.js | no iniciado -> CANCELADO (uno por viaje; con uno en curso: 409) | CLIENTE o CONDUCTOR |
 | 21 | salirDeParada              | viaje-interno.service.js  | CARGANDO / DESCARGANDO -> EN_RUTA (la ultima: cerrarViaje -> FINALIZADO) | CONDUCTOR |
 | 22 | confirmarParadaInterna     | viaje-interno.service.js  | EN_RUTA -> DESCARGANDO                        | CONDUCTOR         |
 | 23 | crearSerie                 | serie.service.js          | — -> ASIGNADO (uno por viaje, EN LOTE con registrarCambiosEstado) | CLIENTE |
@@ -2340,7 +2540,7 @@ BEST-EFFORT: la fuente de verdad es el flag `vencido` del read. Los
 destinatarios dependen del estado — ver "Viajes vencidos".
 
 ### Eventos del ciclo INTERNO (Paso 2)
-Salas: `organizacion:{id}` (miembros activos de la PyME), `usuario:{id}` del
+Salas: `organizacion:{id}:viajes` (dueño y miembros con VER_VIAJES; ver "Dueño y permisos"), `usuario:{id}` del
 chofer (por id_usuario, NO id_conductor) y `viaje:{id}`. Mismos NOMBRES que
 algunos eventos legacy, con payload propio (todos llevan id_viaje e
 id_organizacion):
@@ -2360,6 +2560,7 @@ id_organizacion):
 | parada:salida_detectada (Tarea 5) | PyME + chofer | el GPS detecto la salida de una parada, una vez por parada |
 | viaje:cierre_habilitado (Tarea 5) | PyME | se habilito el cierre manual (motivo TIEMPO o GPS), una vez por viaje |
 | viaje:finalizado (Tarea 5) | PyME + chofer (Precio v2: con precio SOLO la PyME, el chofer sin precio_real ni desglose; nada a viaje:{id}) | suma cerrado_por, incompleto, paradas_no_visitadas y fecha_corte_precio; Precio v2: version_precio y precio_pagado_pendiente (PyME) |
+| organizacion:permisos_actualizados (Dueño y permisos) | usuario:{id} del afectado | crear, canjear, permisos, transferir (los dos), sacar / irse ({ miembro: false }), admin, dueño perezoso |
 
 El tracking llega a la sala de la PyME porque los emisores reciben las salas de
 salasDeViaje(viaje) (sockets/salas.js) en vez de armar `viaje:${id}` a mano.
@@ -2584,7 +2785,7 @@ MATCHING_TIMEOUT eliminado POR COMPLETO — no queda ningun rastro:
   cambios.
 - `e2e-staging`: needs deploy-staging, SOLO en push a develop. Antes de correr
   hace poll de GET /health cada 10 s, hasta 5 min, esperando que `capacidades`
-  incluya "peajes-google" (la ultima capacidad; antes "viaje-interno"); si no
+  incluya "permisos-pyme" (la ultima capacidad; antes "peajes-google"); si no
   aparece, falla con "staging no tiene el deploy nuevo". Despues npm run test:e2e.
 - Por que /health y no una ruta nueva: organizaciones.routes hace
   router.use(verificarToken, ...), asi que en el codigo VIEJO cualquier
@@ -2779,6 +2980,24 @@ node scripts/test-seguridad.js             (Tarea 6: ids invalidos / bodies
                                             falla abierta sin Redis (3993). No
                                             crea datos; borra sus claves rl:* de
                                             Redis)
+node scripts/test-permisos.js              (Dueño y permisos: matriz completa (cada
+                                            ruta x dueño / sin permisos / cada
+                                            permiso / no miembro), invitaciones
+                                            elegidas / default / vieja NULL,
+                                            quitar VER_VIAJES con 2 sockets, ciclo
+                                            completo sin eventos para quien no ve
+                                            viajes, analytics sin id_viaje,
+                                            transferir en carrera (RONDAS=N),
+                                            admin, dueño huerfano, historial,
+                                            desvinculacion con viaje en curso. NO
+                                            usa :3000 — levanta 3981 con peajes de
+                                            Google apagados. Acepta numeros de caso
+                                            y --restos [--borrar]. ~4 llamadas Pro)
+node scripts/backfill-permisos.js [--dry-run] (Dueño y permisos: id_dueno de las
+                                            PyMEs viejas, rol coherente y TODOS
+                                            los permisos a los miembros previos.
+                                            Idempotente. Correrlo UNA vez despues
+                                            del deploy de main)
 node scripts/rotar-password-admin-test.js  (rota la password de admin-test en
                                             Firebase a TEST_ADMIN_PASSWORD y
                                             verifica el login. Solo Firebase)
@@ -2899,7 +3118,7 @@ de git: se restringe en GCP. El e2e (vitest, CI) la sigue leyendo directo.
 
 ### Restos — scripts/restos.js
 Categorias: un patron por suite (-jer-, -vis-, -acc-, -dur-, -conc-, -conf-,
--vnc-, -hst-, -tmo-, cond-mvc-, _veh_, -vin-, -idn-, -lys-, maps-; usuarios en DB
+-vnc-, -hst-, -tmo-, cond-mvc-, _veh_, -vin-, -idn-, -lys-, maps-, -prm-; usuarios en DB
 y Firebase, incluidos los HUERFANOS de Firebase), `fijas` (viajes de las cuentas
 del seed; las cuentas no se tocan), `e2e` (viajes de la cuenta del E2E),
 `exploratorias` (vehiculos STR* de las stress viejas), `seed-test` (Empresa

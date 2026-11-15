@@ -1,6 +1,6 @@
 // HTTP del feedback del PRECIO PAGADO (Parte D del precio v2). La logica vive en
-// precio-pagado.service.js. Rutas bajo /api/organizaciones/:id/viajes, cualquier
-// miembro activo (RESPONSABLE o MIEMBRO). El chofer no llega: el router exige
+// precio-pagado.service.js. Rutas bajo /api/organizaciones/:id/viajes: leer con
+// VER_VIAJES, cargar con GESTIONAR_VIAJES. El chofer no llega: el router exige
 // rol CLIENTE y membresia.
 import { z } from 'zod';
 import { responderErrorNegocio } from '../services/error-negocio.js';

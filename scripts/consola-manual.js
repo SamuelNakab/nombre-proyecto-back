@@ -341,7 +341,13 @@ async function accionCrearPyme() {
 async function accionCrearInvitacion() {
   if (!(await requierePyme())) return;
   const tipo = (await pregunta('  Tipo (1=CHOFER, 2=MIEMBRO) [1]: ')) === '2' ? 'MIEMBRO' : 'CHOFER';
-  const r = await api('POST', `/api/organizaciones/${estado.idOrganizacion}/invitaciones`, { tipo }, estado.clienteToken);
+  const body = { tipo };
+  if (tipo === 'MIEMBRO') {
+    // Dueño y permisos: vacio = el default (VER_VIAJES + ANALYTICS).
+    const p = await pregunta('  Permisos separados por coma (VER_VIAJES, GESTIONAR_VIAJES, ANALYTICS, CHOFERES) [default]: ');
+    if (p.trim()) body.permisos = p.split(',').map((x) => x.trim().toUpperCase()).filter(Boolean);
+  }
+  const r = await api('POST', `/api/organizaciones/${estado.idOrganizacion}/invitaciones`, body, estado.clienteToken);
   if (r.status === 201) {
     estado.ultimoCodigo = r.data.codigo;
     console.log(`  🔑 Codigo ${tipo}: ${r.data.codigo}  (el backend no lo vuelve a mostrar; queda guardado para canjear)`);

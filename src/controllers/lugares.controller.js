@@ -1,6 +1,7 @@
 // HTTP de los LUGARES GUARDADOS de una PyME (Paso 4): Zod + respuesta. La logica
-// vive en lugar.service.js. Rutas bajo /api/organizaciones/:id/lugares, cualquier
-// miembro activo (requireMiembro deja req.id_organizacion). Un lugar de otra PyME
+// vive en lugar.service.js. Rutas bajo /api/organizaciones/:id/lugares: leer con
+// VER_VIAJES, crear / editar / borrar con GESTIONAR_VIAJES (requierePermiso deja
+// req.id_organizacion). Un lugar de otra PyME
 // da 404, igual que uno que no existe.
 import { z } from 'zod';
 import { responderErrorNegocio } from '../services/error-negocio.js';

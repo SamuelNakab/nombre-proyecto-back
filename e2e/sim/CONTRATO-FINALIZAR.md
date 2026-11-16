@@ -3,8 +3,8 @@
 Copia textual de `context/api-contracts/context.md` del repo del dashboard (26-10-2026), **corregida por
 el backend el 27-10-2026** con lo que reportó `HALLAZGOS.md` (radio, eventos de la última salida, payload
 de `viaje:estado_cambiado`), el pedido del front del 20-10-2026 (motivo, descripción, sin condiciones),
-la Tarea 5 (cierre sin "Salir") y el Precio v2 (el chofer no ve precios). El contrato completo es
-`API.md` en la raíz del backend.
+la Tarea 5 (cierre sin "Salir"), el Precio v2 (el chofer no ve precios) y Dueño y permisos (desvincular
+con un viaje en curso). El contrato completo es `API.md` en la raíz del backend.
 
 Si algo de acá no coincide con lo que hace el backend, la discrepancia se reporta; no se "arregla" el test
 para que pase. **Regla del backend: cualquier cambio en el ciclo del viaje interno actualiza este archivo
@@ -121,6 +121,26 @@ Los viajes del marketplace (legacy) no cambian.
   → 400 `id de viaje invalido` (algunos daban 500). **JSON mal formado** → 400
   `El cuerpo de la solicitud no es un JSON válido` (antes un HTML).
 
+### Dueño y permisos (PyME) — lo que toca el ciclo
+
+- **Quien crea la PyME es el DUEÑO** (`es_dueno: true`, `mis_permisos` con los cuatro en la respuesta
+  de crear y en `GET /api/organizaciones/:id`). El dueño puede todo; un miembro necesita permisos:
+  `VER_VIAJES` para leer viajes y recibir sus eventos, `GESTIONAR_VIAJES` para crear / editar /
+  reasignar / cancelar / finalizar, `CHOFERES` para invitar y desvincular choferes. Sin el permiso:
+  403 con el motivo (`No tenés permiso para ...`). Ver `API.md` → "Dueño y permisos".
+- **Desvincular con un viaje EN CURSO se niega** desde los dos lados y **no cancela nada** (antes lo
+  cancelaba con causa `DESVINCULACION`):
+  - `DELETE /api/organizaciones/:id/choferes/:idConductor` → **409**
+    `{ "error": "El chofer tiene un viaje en curso: cancelalo o esperá a que termine para desvincularlo.", "en_curso": 123 }`
+  - `DELETE /api/choferes/mis-organizaciones/:id` → **409**
+    `{ "error": "Tenés un viaje en curso con esta PyME: terminalo antes de desvincularte.", "en_curso": 123 }`
+  - Vista previa (sin escribir): `GET /api/organizaciones/:id/choferes/:idConductor/desvinculacion` y
+    `GET /api/choferes/mis-organizaciones/:id/desvinculacion` →
+    `{ "viajes_a_cancelar": [124], "en_curso": 123 | null, "series_a_borrar": [] }`.
+  - Sin viaje en curso, igual que antes: cancela los `ASIGNADO` / `CONFIRMADO` (causa `DESVINCULACION`).
+- **Eventos**: los de viajes van a la sala de viajes de la PyME, que solo integran el dueño y los
+  miembros con `VER_VIAJES` (o `GESTIONAR_VIAJES`). El chofer no cambia.
+
 ---
 
 ## Viaje interno — la PyME asigna, el chofer confirma (Paso 2)
@@ -159,7 +179,7 @@ y `PATCH /api/viajes/:id/estado` no aplica a estos viajes.
 | `DESCARGANDO` | `FINALIZADO` | PyME | [`POST /api/organizaciones/:id/viajes/:idViaje/finalizar`](#post-apiorganizacionesidviajesidviajefinalizar-tarea-5) (Tarea 5): llegó a la última y pasó la hora prevista de fin, o el GPS detectó la salida |
 | `CARGANDO` / `EN_RUTA` / `DESCARGANDO` | `FINALIZADO` | Sistema | cierre automático a fin del día (Tarea 5; si no llegó a la última, `incompleto`) |
 | `ASIGNADO` / `CONFIRMADO` | `CANCELADO` | Chofer, PyME, admin | cancelar, o desvincular al chofer |
-| `CARGANDO` / `EN_RUTA` / `DESCARGANDO` | `CANCELADO` | PyME, admin | el chofer **no** puede cancelar en curso |
+| `CARGANDO` / `EN_RUTA` / `DESCARGANDO` | `CANCELADO` | PyME, admin | el chofer **no** puede cancelar en curso; desvincular con un viaje en curso da **409** (no lo cancela) |
 | `ASIGNADO` / `CONFIRMADO` | `VENCIDO` | Sistema | la ventana de inicio cerró |
 
 **Ventana de inicio.** El chofer puede iniciar entre `fecha_programada − VENTANA_INICIO_ANTES_MINUTOS`

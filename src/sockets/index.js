@@ -5,7 +5,7 @@ import { manejarAceptarViaje } from './matching.socket.js';
 import { registrarHandlersGPS } from './gps.socket.js';
 import { conductorEsElegible } from '../services/elegibilidad.service.js';
 import { marketplaceHabilitado } from '../middlewares/flags.middleware.js';
-import { salaOrganizacion } from './salas.js';
+import { unirSalasPyme } from './salas.js';
 import { limitarHandshakeIp } from './limite-handshake.js';
 import { reportarError } from '../config/sentry.js';
 
@@ -100,16 +100,15 @@ async function unirseARoomsDisponibles(socket) {
 }
 
 async function unirseARoomsCliente(socket) {
-  // Sala de cada PyME donde el usuario es miembro ACTIVO: eventos y tracking de
-  // TODOS los viajes de la organizacion. Despues se sincroniza al crear la
-  // PyME, canjear un codigo, salir o ser eliminado (sincronizarSalaOrganizacion).
+  // Sala de VIAJES de cada PyME donde el usuario es miembro ACTIVO y la base dice
+  // que puede verlos (dueño o VER_VIAJES): eventos y tracking de TODOS los
+  // viajes de la organizacion. Une, re-lee una vez y saca lo que ya no
+  // corresponda (unirSalasPyme). Despues la mantiene sincronizarSalasMiembro.
   const membresias = await prisma.miembroOrganizacion.findMany({
     where: { id_usuario: socket.data.usuario.id_usuario, activo: true },
     select: { id_organizacion: true },
   });
-  for (const m of membresias) {
-    socket.join(salaOrganizacion(m.id_organizacion));
-  }
+  const salasPyme = await unirSalasPyme(socket, membresias);
 
   // Rooms de los viajes LEGACY propios. Los de PyME NO se scopean por usuario
   // (un ex miembro no tiene que seguir recibiendolos): van por la sala de la PyME.
@@ -125,7 +124,7 @@ async function unirseARoomsCliente(socket) {
     socket.join(`viaje:${v.id_viaje}`);
   }
   console.log(
-    `[Socket] cliente unido a ${membresias.length} salas de PyME y ${viajes.length} rooms de viajes activos`
+    `[Socket] cliente unido a ${salasPyme} salas de viajes de PyME y ${viajes.length} rooms de viajes activos`
   );
 }
 

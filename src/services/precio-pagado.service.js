@@ -9,7 +9,7 @@
 //   (fecha_corte_precio) -> despues, 409. El estado FINALIZADO es final y
 //   fecha_corte_precio no cambia despues del cierre, asi que la lectura previa
 //   alcanza para decidir (no hay carrera que la invalide).
-// - RESPONSABLE o MIEMBRO de la PyME del viaje. El chofer no llega (las rutas de
+// - Miembro de la PyME con VER_VIAJES (leer) o GESTIONAR_VIAJES (cargar). El chofer no llega (las rutas de
 //   la PyME exigen rol CLIENTE y membresia).
 import prisma from '../config/prisma.js';
 import { configPrecio } from '../config/precio.js';

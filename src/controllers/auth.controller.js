@@ -214,7 +214,8 @@ export function login(req, res) {
 
 // Suma la identidad nueva al perfil, sin sacar nada de lo que ya devolvia:
 // - CLIENTE: `organizacion` = su PyME activa { id_organizacion, nombre, estado,
-//   rol }, o null si es huerfano.
+//   rol, es_dueno, mis_permisos }, o null si es huerfano. rol es DERIVADO
+//   (dueño -> RESPONSABLE, resto -> MIEMBRO); mis_permisos son los efectivos.
 // - CONDUCTOR: `organizaciones` = [{ id_organizacion, nombre }] de sus vinculos
 //   activos ([] si no tiene).
 // GERENTE y ADMIN quedan como estaban.

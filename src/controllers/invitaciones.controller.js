@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { responderErrorNegocio } from '../services/error-negocio.js';
 import { canjearCodigo } from '../services/invitacion.service.js';
 import { consumirIntentoCanje, ipDelRequest } from '../services/rate-limit-canje.service.js';
-import { sincronizarSalaOrganizacion } from '../sockets/salas.js';
+import { sincronizarSalasMiembro } from '../sockets/salas.js';
 import { io } from '../sockets/index.js';
 import { responder400 } from '../services/errores-validacion.js';
 
@@ -30,9 +30,10 @@ export async function canjear(req, res) {
   try {
     const resultado = await canjearCodigo({ usuario: req.usuario, codigo: parsed.data.codigo });
     // Un nuevo MIEMBRO entra a la sala de la PyME (eventos y tracking de sus
-    // viajes). El chofer no: recibe lo suyo por su sala personal.
+    // viajes) SOLO si sus permisos lo dejan (VER_VIAJES). El chofer no: recibe
+    // lo suyo por su sala personal.
     if (resultado.tipo === 'MIEMBRO') {
-      await sincronizarSalaOrganizacion(io, req.usuario.id_usuario, resultado.organizacion.id_organizacion, true);
+      await sincronizarSalasMiembro(io, req.usuario.id_usuario, resultado.organizacion.id_organizacion);
     }
     return res.status(200).json(resultado);
   } catch (err) {

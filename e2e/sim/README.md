@@ -43,7 +43,8 @@ script. Por terminal: `cd e2e/sim && npm install && npm run postman` (con `FIREB
 ## Datos que deja
 
 Cada corrida crea datos reales (2 usuarios, una PyME, un vehículo, un viaje FINALIZADO con remito y uno
-CANCELADO). La base de staging es la de production: los viajes que queden vivos si algo falla se cancelan
+CANCELADO). La base de staging la usan también el front, el e2e y las suites (hasta el 15-11-2026 era
+además la de production): los viajes que queden vivos si algo falla se cancelan
 al final, y el resto se cuenta y se borra desde la raíz del repo con
 `node scripts/restos.js --solo sim` (y `--borrar`).
 

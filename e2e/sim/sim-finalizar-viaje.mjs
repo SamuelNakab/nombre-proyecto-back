@@ -11,6 +11,10 @@
  *   - Tarea 5: la PyME no puede finalizar antes de la hora prevista (409), el
  *     chofer no puede iniciar un segundo viaje en curso (409) y viaje:finalizado
  *     trae cerrado_por CHOFER.
+ *   - Dueño y permisos: el creador de la PyME es el dueño (es_dueno true en
+ *     GET /:id); con un viaje en curso, desvincular al chofer da 409
+ *     { error, en_curso } desde los dos lados y no cancela nada (vista previa
+ *     incluida).
  *
  * No necesita token ni front: crea sus propias cuentas (una PyME y un chofer)
  * con emails `sim+...@fleter.test`, saca el token de Firebase por REST y hace
@@ -228,6 +232,7 @@ async function recorrido() {
     "crear la PyME",
   );
   estado.idOrg = org.id_organizacion;
+  check("el creador de la PyME es el dueño (es_dueno, mis_permisos con los 4)", org.es_dueno === true && org.mis_permisos?.length === 4, JSON.stringify(org));
   const inv = exigir(
     await api(tPyme, "POST", `/api/organizaciones/${org.id_organizacion}/invitaciones`, { tipo: "CHOFER" }),
     201,
@@ -353,6 +358,24 @@ async function recorrido() {
   // Tarea 5: un solo viaje en curso por chofer (se chequea antes que la ventana).
   r = await api(tChofer, "POST", `/api/choferes/viajes/${id2}/iniciar`, cerca(PARADAS[0]));
   check('iniciar un segundo viaje con otro en curso → 409 "Ya tenes un viaje en curso"', r.status === 409 && /viaje en curso/.test(r.data?.error), JSON.stringify(r.data));
+  // Dueño y permisos: con un viaje EN CURSO no se puede desvincular al chofer
+  // (desde ningún lado) y no se cancela nada. La vista previa lo anticipa.
+  const rutaChofer = `/api/organizaciones/${org.id_organizacion}/choferes/${idConductor}`;
+  r = await api(tPyme, "GET", `${rutaChofer}/desvinculacion`);
+  check(
+    "vista previa de la desvinculación (PyME) → en_curso = el viaje iniciado, el CONFIRMADO en viajes_a_cancelar",
+    r.status === 200 && r.data?.en_curso === id && r.data?.viajes_a_cancelar?.includes(id2),
+    JSON.stringify(r.data),
+  );
+  r = await api(tChofer, "GET", `/api/choferes/mis-organizaciones/${org.id_organizacion}/desvinculacion`);
+  check("vista previa de la desvinculación (chofer) → mismo en_curso", r.status === 200 && r.data?.en_curso === id, JSON.stringify(r.data));
+  r = await api(tPyme, "DELETE", rutaChofer);
+  check("desvincular al chofer con un viaje en curso (PyME) → 409 con en_curso", r.status === 409 && r.data?.en_curso === id && /viaje en curso/.test(r.data?.error), JSON.stringify(r.data));
+  r = await api(tChofer, "DELETE", `/api/choferes/mis-organizaciones/${org.id_organizacion}`);
+  check("desvincularse con un viaje en curso (chofer) → 409 con en_curso", r.status === 409 && r.data?.en_curso === id && /viaje en curso/.test(r.data?.error), JSON.stringify(r.data));
+  r = await api(tPyme, "GET", `${rutaViajes}/${id2}`);
+  check("el 409 no canceló nada: el segundo viaje sigue CONFIRMADO", r.status === 200 && r.data?.estado === "CONFIRMADO", r.data?.estado);
+
   r = await api(tPyme, "POST", `${rutaViajes}/${id2}/cancelar`, { motivo: "sim: segundo viaje" });
   check("la PyME cancela el segundo viaje → 200", r.status === 200);
 
@@ -511,7 +534,8 @@ try {
   console.error(bad("\nCortado:"), e.message);
   if (fallos > 0) console.log(bad(`${fallos} chequeo(s) fallaron antes del corte.`));
 } finally {
-  // La base de staging es la de production: no puede quedar un viaje vivo.
+  // La base de staging la usan tambien el front, el e2e y las suites: no puede
+  // quedar un viaje vivo (hasta el 15-11-2026 era ademas la de production).
   await cancelarVivos().catch((e) => console.error(bad("No se pudieron cancelar los viajes vivos:"), e.message));
   estado.sockets.forEach((s) => s.close());
 }

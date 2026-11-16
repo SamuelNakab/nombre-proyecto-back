@@ -29,10 +29,14 @@ export async function verificarToken(req, res, next) {
 }
 
 export function requireRol(...roles) {
-  return (req, res, next) => {
+  const fn = (req, res, next) => {
     if (!roles.includes(req.usuario.rol)) {
       return res.status(403).json({ error: 'Acceso denegado' });
     }
     next();
   };
+  // Marca para src/middlewares/requisitos.test.js (p. ej. el router de admin
+  // tiene que estar entero detras de requireRol('ADMIN')).
+  fn.roles = roles;
+  return fn;
 }

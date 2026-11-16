@@ -1,6 +1,10 @@
-// Restos de los tests en la DB compartida con produccion (y en Firebase / Redis /
-// R2): lo que dejaron corridas cortadas a la mitad, suites viejas que no
-// limpiaban y las exploratorias.
+// Restos de los tests en la base del .env (la de STAGING: los tests, el e2e y el
+// simulador escriben solo ahi) y en Firebase / Redis / R2: lo que dejaron
+// corridas cortadas a la mitad, suites viejas que no limpiaban y las
+// exploratorias. Hasta el 15-11-2026 la base era compartida con produccion; los
+// restos de antes de esa fecha quedaron copiados tambien en la base de
+// production, y este script no la ve. Firebase sigue compartido: los
+// "huerfanos de Firebase" son huerfanos respecto de la base de staging.
 //
 //   node scripts/restos.js                  SOLO CUENTA (tabla por categoria)
 //   node scripts/restos.js --borrar         borra TODAS las categorias con algo
@@ -49,6 +53,7 @@ export const PATRONES = [
   'maps-', // test-maps
   '-seg-', // test-seguridad
   '-pv2-', // test-precio-v2
+  '-prm-', // test-permisos
 ];
 // Dominio de las cuentas del simulador del front (e2e/sim). Sirve de patron para
 // contar lo que quede despues de borrar.

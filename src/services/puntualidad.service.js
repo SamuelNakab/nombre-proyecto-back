@@ -22,7 +22,8 @@ const UMBRAL_MUY_TARDE_DEFAULT = 120;
 
 // Mismos umbrales de siempre. Se leen en CADA llamada, no se cachean en el
 // modulo (mismo criterio que anticipacionMinimaMinutos).
-function umbrales() {
+// Exportada: analytics clasifica la puntualidad en SQL con los MISMOS umbrales.
+export function umbrales() {
   const tarde = Number(process.env.PUNTUALIDAD_TARDE_MINUTOS ?? UMBRAL_TARDE_DEFAULT);
   const muyTarde = Number(process.env.PUNTUALIDAD_MUY_TARDE_MINUTOS ?? UMBRAL_MUY_TARDE_DEFAULT);
 

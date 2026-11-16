@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { verificarToken, requireRol } from '../middlewares/auth.middleware.js';
-import { misOrganizaciones, desvincularme } from '../controllers/choferes.controller.js';
+import { misOrganizaciones, desvincularme, previaDesvincularme } from '../controllers/choferes.controller.js';
+import { requiereVinculoChofer } from '../middlewares/organizacion.middleware.js';
 import {
   listarViajesChoferHttp,
   obtenerViajeChoferHttp,
@@ -18,6 +19,9 @@ const router = Router();
 router.use(verificarToken, requireRol('CONDUCTOR'));
 
 router.get('/mis-organizaciones', misOrganizaciones);
+// Vista previa de la desvinculacion (que se cancela, si hay uno en curso). Requisito
+// VINCULO_CHOFER: vinculo activo con esa PyME (si no, 404).
+router.get('/mis-organizaciones/:id/desvinculacion', requiereVinculoChofer, previaDesvincularme);
 router.delete('/mis-organizaciones/:id', desvincularme);
 
 // Viajes INTERNOS del chofer (Paso 2), de TODAS sus PyMEs. Ciclo por parada

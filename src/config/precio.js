@@ -16,8 +16,9 @@
 // medido y el vivo usan ese snapshot, asi que cambiar el env NO altera viajes ya
 // creados.
 //
-// OJO: la DB esta compartida entre staging y production; conviene que las
-// PRECIO_* valgan lo mismo en los dos (un viaje creado en uno se edita en el otro).
+// RECOMENDADO: que las PRECIO_* valgan lo mismo en staging y production, para que
+// lo que se prueba en staging valga para production. (Hasta el 15-11-2026 la base
+// era compartida y un viaje creado en un entorno se editaba desde el otro.)
 
 const NUMERO = 'numero';
 const POSITIVO = 'positivo';

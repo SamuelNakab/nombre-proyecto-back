@@ -223,9 +223,10 @@ export async function avisarVencimiento(io, id_viaje) {
 // `vencido`, que el cliente ve apenas reconecta y carga sus viajes.
 //
 // A diferencia de barridoInicialReservas, este NO lleva kill-switch de entorno:
-// aquel ESCRIBE en la DB de Neon compartida con produccion (liberaba reservas
-// reales), este solo LEE y arma timers en la memoria del proceso. Un server
-// efimero de test que llegue a emitir viaje:vencido de un viaje real lo emite a
+// aquel ESCRIBE en la base (libera reservas; hasta el 15-11-2026 la base era
+// compartida con produccion), este solo LEE y arma timers en la memoria del
+// proceso. Un server efimero de test que llegue a emitir viaje:vencido de un
+// viaje ajeno lo emite a
 // sus propios rooms, y como no hay adapter de Redis en socket.io, nadie del lado
 // de :3000 lo recibe.
 export async function barridoInicialVencimientos(io) {
@@ -384,9 +385,10 @@ export async function vencerSiCorresponde(io, where) {
 // por el tiempo RESTANTE.
 //
 // A diferencia de barridoInicialVencimientos (legacy, solo lee y avisa), este
-// ESCRIBE en la DB compartida con produccion y arma timers con la
-// VENTANA_INICIO_DESPUES_MINUTOS del PROCESO: un server efimero de test con una
-// ventana de segundos venceria viajes reales. Por eso lleva kill-switch
+// ESCRIBE en la base de su entorno (un server efimero local: la de staging) y arma
+// timers con la VENTANA_INICIO_DESPUES_MINUTOS del PROCESO: un server efimero de
+// test con una ventana de segundos venceria los viajes de staging de los demas.
+// Por eso lleva kill-switch
 // (VENCIMIENTO_BARRIDO_ARRANQUE=0, solo tests), igual que el de reservas.
 export async function barridoInicialVencimientosInternos(io) {
   const pendientes = await prisma.viaje.findMany({

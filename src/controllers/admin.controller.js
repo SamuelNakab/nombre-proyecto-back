@@ -22,6 +22,7 @@ import { idParam, ID_MAX } from '../services/id-param.js';
 import { reasignarDuenoAdmin } from '../services/organizacion.service.js';
 import { sincronizarSalasMiembro } from '../sockets/salas.js';
 import { responderErrorNegocio } from '../services/error-negocio.js';
+import { fechaUtc } from '../services/sql-fechas.js';
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
 
@@ -353,7 +354,7 @@ export async function obtenerEstadisticas(_req, res) {
       SELECT to_char(date_trunc('day', fecha_registro), 'YYYY-MM-DD') AS fecha,
              count(*)::int AS cantidad
       FROM usuarios
-      WHERE fecha_registro >= ${desde30}
+      WHERE fecha_registro >= ${fechaUtc(desde30)}
       GROUP BY 1 ORDER BY 1`,
     prisma.viaje.count(),
     prisma.viaje.groupBy({ by: ['estado'], _count: { _all: true } }),
@@ -362,7 +363,7 @@ export async function obtenerEstadisticas(_req, res) {
              count(*)::int AS cantidad_creados,
              (count(*) FILTER (WHERE estado::text = 'FINALIZADO'))::int AS cantidad_finalizados
       FROM viajes
-      WHERE creado_en >= ${desde30}
+      WHERE creado_en >= ${fechaUtc(desde30)}
       GROUP BY 1 ORDER BY 1`,
     prisma.viaje.aggregate({ where: { estado: 'FINALIZADO' }, _sum: { precio_real: true } }),
     prisma.viaje.groupBy({

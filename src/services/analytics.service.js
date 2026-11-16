@@ -24,6 +24,7 @@ import { umbrales } from './puntualidad.service.js';
 import { configPrecio } from '../config/precio.js';
 import { ZONA_HORARIA } from './serie-fechas.js';
 import { resolverRango, indiceBucket, formatearFecha } from './analytics-rango.js';
+import { fechaUtc } from './sql-fechas.js';
 
 const ESTADOS_INTERNOS = [
   'ASIGNADO',
@@ -42,11 +43,9 @@ const DIA_MS = 86_400_000;
 // ─── SQL ─────────────────────────────────────────────────────────────────────
 
 // Las columnas son TIMESTAMP (sin zona, en UTC) y Prisma manda un Date como
-// TIMESTAMPTZ: comparados tal cual, Postgres castea la COLUMNA y el indice
-// (id_organizacion, fecha_programada) no se usa para el rango. AT TIME ZONE 'UTC'
-// convierte el parametro a TIMESTAMP en UTC (el mismo instante, sin depender de
-// la zona de la sesion) y el rango queda como Index Cond.
-const utc = (fecha) => Prisma.sql`(${fecha}::timestamptz AT TIME ZONE 'UTC')`;
+// TIMESTAMPTZ: comparados tal cual, la columna se interpreta con el TimeZone de la
+// sesion. fechaUtc (sql-fechas.js) convierte el PARAMETRO a TIMESTAMP en UTC; el
+// rango es Index Cond sobre viajes(id_organizacion, fecha_programada).
 
 // Los viajes de la PyME en [ini, fin) con su gasto ya resuelto. Comun a las 4.
 function sqlBase(id_organizacion, ini, fin) {
@@ -76,8 +75,8 @@ function sqlBase(id_organizacion, ini, fin) {
     FROM viajes v
     LEFT JOIN precios_pagados_viaje pp ON pp.id_viaje = v.id_viaje
     WHERE v.id_organizacion = ${id_organizacion}
-      AND v.fecha_programada >= ${utc(ini)}
-      AND v.fecha_programada < ${utc(fin)}`;
+      AND v.fecha_programada >= ${fechaUtc(ini)}
+      AND v.fecha_programada < ${fechaUtc(fin)}`;
 }
 
 const VIVOS = Prisma.sql`b.estado NOT IN ('RECHAZADO', 'VENCIDO', 'CANCELADO')`;
@@ -87,7 +86,7 @@ function sqlResumen({ id_organizacion, ini, fin, iniConsulta, tarde, muyTarde, l
   const retraso = Prisma.sql`EXTRACT(EPOCH FROM (b.fecha_llegada_origen - b.fecha_programada)) / 60`;
   return Prisma.sql`
     WITH base AS (${sqlBase(id_organizacion, iniConsulta, fin)})
-    SELECT CASE WHEN b.fecha_programada >= ${utc(ini)} THEN 'actual' ELSE 'anterior' END AS periodo,
+    SELECT CASE WHEN b.fecha_programada >= ${fechaUtc(ini)} THEN 'actual' ELSE 'anterior' END AS periodo,
       count(*)::int                                                         AS solicitados,
       count(*) FILTER (WHERE b.estado = 'FINALIZADO')::int                  AS finalizados,
       count(*) FILTER (WHERE b.estado = 'CANCELADO')::int                   AS cancelados,
@@ -116,7 +115,7 @@ function sqlResumen({ id_organizacion, ini, fin, iniConsulta, tarde, muyTarde, l
       count(b.pagado)::int                                                  AS viajes_con_pagado,
       count(*) FILTER (WHERE b.estado = 'FINALIZADO' AND b.pagado IS NULL
                          AND b.fecha_corte_precio IS NOT NULL
-                         AND b.fecha_corte_precio >= ${utc(limiteFeedback)})::int AS feedback_pendiente
+                         AND b.fecha_corte_precio >= ${fechaUtc(limiteFeedback)})::int AS feedback_pendiente
     FROM base b
     LEFT JOIN LATERAL (
       SELECT x.llegada_primera, x.salida_ultima,

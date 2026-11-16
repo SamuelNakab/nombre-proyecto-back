@@ -46,8 +46,9 @@ FLETER_API=http://localhost:3000 node e2e/sim/sim-finalizar-viaje.mjs  # contra 
 ## Efectos secundarios
 
 Cada corrida **crea datos reales**: 2 usuarios (`sim+pyme-<n>@fleter.test`, `sim+chofer-<n>@fleter.test`,
-contraseña `Sim-<n>`), una PyME, un vehículo, un viaje FINALIZADO con remito en R2 y uno CANCELADO. Staging
-comparte la base con production: al final se cancela todo viaje que haya quedado vivo. Lo demás se cuenta
+contraseña `Sim-<n>`), una PyME, un vehículo, un viaje FINALIZADO con remito en R2 y uno CANCELADO. La base
+de staging la usan también el front, el e2e y las suites (hasta el 15-11-2026 era además la de production):
+al final se cancela todo viaje que haya quedado vivo. Lo demás se cuenta
 y se borra con `node scripts/restos.js --solo sim [--borrar]` (categoría `sim`).
 
 ## Reglas para el agente

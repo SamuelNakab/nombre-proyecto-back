@@ -88,10 +88,14 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   desvinculacion segura (vista previa + 409 con viaje en curso) y analytics de la
   PyME COMPLETO. Reemplaza RESPONSABLE / MIEMBRO para autorizar. Ver "Dueño y
   permisos".
+- MUDANZA DE INFRAESTRUCTURA (15-11-2026): Neon y Railway a us-east-1 / US East,
+  Postgres 18, y BASES SEPARADAS por entorno (branch staging y branch main).
+  Latencia de la API dividida por 3 a 12 (scripts/medir-latencia.js). Ver
+  "Infraestructura y bases por entorno".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
-- Express, PostgreSQL en Neon (Prisma 6), Firebase Admin SDK,
+- Express, PostgreSQL 18 en Neon (us-east-1; Prisma 6), Firebase Admin SDK,
   Socket.io v4, Redis (ioredis), Turf.js, Zod, pdfkit,
   @aws-sdk/client-s3 (R2), Google Maps Directions API, Vitest,
   helmet, cors, express-rate-limit, @sentry/node.
@@ -114,10 +118,31 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
 ## Reglas de migraciones Prisma
 - Hay drift. Usar npx prisma db push. NUNCA migrate reset/dev sin
   autorizacion explicita de Samuel.
-- La DB de Neon esta COMPARTIDA entre staging y produccion: un db push
-  local toca el schema de produccion en ese mismo instante. Solo cambios
-  ADITIVOS (tablas nuevas, columnas nullable) son seguros. NUNCA dropear
-  ni renombrar columnas sin autorizacion explicita.
+- DESDE EL 15-11-2026 CADA ENTORNO TIENE SU BASE (branch staging y branch main
+  del proyecto Neon "fleter"; ver "Infraestructura y bases por entorno"). Cada
+  cambio de schema lleva DOS db push:
+  1. Contra STAGING (el .env local) al mergear a develop (ANTES del merge: el
+     deploy de staging escribe las columnas nuevas apenas sube; ver "CI").
+  2. Contra PRODUCTION ANTES de mergear a main, con el string DIRECTO del branch
+     main SOLO para ese comando (`DATABASE_URL=... npx prisma db push`), nunca
+     cambiandolo en el .env.
+  Antes de CADA db push, mostrar el SQL de `npx prisma migrate diff
+  --from-schema-datasource prisma/schema.prisma --to-schema-datamodel
+  prisma/schema.prisma --script` contra esa misma base. db push y migrate SIEMPRE
+  con el string DIRECTO (sin -pooler), nunca con el pooler.
+- Compatibilidad: ya NO hace falta que el schema sea compatible con el codigo del
+  OTRO entorno, pero SI con el codigo que esta corriendo DURANTE el deploy (el
+  db push va antes del merge y Railway mantiene el proceso viejo atendiendo hasta
+  que el nuevo esta arriba; tambien un rollback). Lo ADITIVO (tablas nuevas,
+  columnas nullable, CREATE TYPE, indices) va en un paso. Lo DESTRUCTIVO (DROP,
+  renombre, SET NOT NULL, ALTER TYPE ... ADD VALUE) va en DOS pasos (expand /
+  contract: primero el schema y el codigo que tolera los dos mundos, despues de
+  desplegado el resto) y se anota en el PR. Nunca dropear ni renombrar sin
+  autorizacion explicita de Samuel.
+- Hasta el 15-11-2026 la base era COMPARTIDA entre staging y produccion: un db
+  push local tocaba el schema de produccion en ese mismo instante, por eso solo se
+  hacian cambios ADITIVOS. El historial de abajo (Paso 1 ... Dueño y permisos) es
+  de esa epoca y queda tal cual.
 - El reemplazo del QR por proximidad NO tuvo cambios de schema.
 - Paso 1 (identidad): 6 enums nuevos y 4 tablas nuevas (organizaciones,
   miembros_organizacion, invitaciones, vinculos_chofer), con FKs e indices SOLO
@@ -159,7 +184,8 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   indices ni FKs. Revisado con el mismo migrate diff: solo ADD COLUMN + ALTER
   COLUMN ... DROP NOT NULL. Las condiciones (condicion_requerida,
   series_viaje.condiciones, el enum TipoCondicion) NO se tocaron: quedan sin uso
-  en el ciclo interno hasta separar las DBs.
+  en el ciclo interno hasta separar las DBs (separadas desde el 15-11-2026: la
+  limpieza ya se puede planificar, expand / contract y con autorizacion).
 - Precio v2: 7 enums NUEVOS (TipoServicio, AccesoParada,
   OperacionParada, TipoCarga, FuentePeajes, MotivoCalculoPrecio, MetodoPagoFlete;
   ningun enum existente tocado), columnas NULLABLE en organizaciones (1), lugares
@@ -183,18 +209,22 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   INDEX y la FK de la tabla nueva. OJO: Prisma genera los TEXT[] SIN NOT NULL: la
   columna acepta NULL y el codigo lo trata como [] (normalizarPermisos + COALESCE
   en obtenerAcceso). db push corrido por Samuel el 15-11-2026.
-- OJO con relajar un NOT NULL mientras la DB esta compartida: es compatible
-  para ESCRIBIR, pero el Prisma VIEJO (production antes del merge a main) TIRA
-  al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios, que
-  trae `conductor: true`). Por eso el codigo nuevo NO escribe NULL hasta que se
-  prenda LICENCIA_OPCIONAL, y eso va recien con main desplegado. Antes del merge
-  a main: `SELECT count(*) FROM conductores WHERE nro_licencia IS NULL OR
-  licencia_vencimiento IS NULL` tiene que dar 0.
-- OJO con agregar valores a un enum mientras la DB esta compartida: el Prisma
-  de un deploy VIEJO no conoce los valores nuevos y TIRA al leer una fila que
-  los tenga (p. ej. el panel admin de produccion antes de que main tenga el
-  codigo). Achicar la ventana entre el merge a develop y el merge a main, y no
-  dejar viajes con estados nuevos vivos en staging en el medio.
+- OJO con relajar un NOT NULL: es compatible para ESCRIBIR, pero el Prisma VIEJO
+  TIRA al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios,
+  que trae `conductor: true`). Hoy "Prisma viejo" = el proceso que sigue
+  atendiendo DURANTE el deploy (o un rollback) en ESE entorno: el codigo nuevo no
+  escribe NULL hasta que su deploy este completo (por eso la licencia va detras
+  de LICENCIA_OPCIONAL, una variable que se prende despues). Hasta el 15-11-2026
+  era ademas el production de main mientras develop ya tenia el cambio (base
+  compartida): por eso, antes del merge a main, `SELECT count(*) FROM conductores
+  WHERE nro_licencia IS NULL OR licencia_vencimiento IS NULL` tenia que dar 0.
+- OJO con agregar valores a un enum: el Prisma del proceso VIEJO no conoce los
+  valores nuevos y TIRA al leer una fila que los tenga. Hoy la ventana es la del
+  deploy de ESE entorno (expand / contract: primero el valor y el codigo que lo
+  tolera, despues lo que lo escribe). Hasta el 15-11-2026, con la base
+  compartida, la ventana era toda la que iba del merge a develop al merge a main
+  (p. ej. el panel admin de produccion leyendo viajes de staging con estados
+  nuevos).
 
 ## Identidad — PyMEs, miembros, invitaciones y choferes (Paso 1)
 
@@ -272,7 +302,8 @@ interactiva (OPCIONES_TX: maxWait 10s, timeout 20s):
 ### Permisos
 REEMPLAZADO por "Dueño y permisos": un dueño unico y permisos por miembro. Lo de
 abajo sobre RESPONSABLE describe el Paso 1 original; la columna rol solo se
-mantiene coherente para el codigo viejo de production.
+mantiene coherente para el codigo viejo (hasta el 15-11-2026, production con la
+base compartida; hoy, el proceso viejo durante un deploy o un rollback).
 
 ### Invitaciones — src/services/invitacion.service.js
 - Codigo de 10 caracteres con crypto.randomInt sobre el alfabeto sin ambiguos
@@ -337,7 +368,9 @@ mantiene coherente para el codigo viejo de production.
 - Transiciones de Organizacion.estado (TRIAL / ACTIVA / SUSPENDIDA): Paso 5.
   Hoy SUSPENDIDA ya bloquea crear / editar / reasignar viajes (403).
 - Los campos legacy Cliente.cuit / nombre_empresa / direccion_principal se
-  pueden dejar de pedir en el front; se limpian cuando se separen las DBs.
+  pueden dejar de pedir en el front; se limpian cuando se separen las DBs
+  (separadas desde el 15-11-2026: dropearlos sigue siendo destructivo, expand /
+  contract y con autorizacion).
 
 ## Viaje interno (Paso 2)
 
@@ -477,7 +510,9 @@ inofensivo dispararse de mas o dos a la vez:
    al rechazar, cancelar, iniciar, desvincular, cancelar del admin y cerrar.
 2. Barrido de arranque (barridoInicialVencimientosInternos), UNA query. Vence
    los atrasados (secuencial) y arma el resto. Kill-switch
-   VENCIMIENTO_BARRIDO_ARRANQUE=0 (solo tests): ESCRIBE en la DB compartida.
+   VENCIMIENTO_BARRIDO_ARRANQUE=0 (solo tests): ESCRIBE en la base de su
+   entorno (un server efimero local: la de staging; hasta el 15-11-2026, la
+   compartida con production).
 3. Chequeo PEREZOSO (vencerSiCorresponde) antes de toda accion y de toda
    lectura de la PyME o del chofer, scopeado a lo suyo. El panel admin NO lo
    usa (no escribe sobre viajes ajenos con la env de otro proceso).
@@ -952,7 +987,8 @@ detectada (GPS) o queda VACIA con el peon no medido.
   decision exacta en JS. El admin NO lo usa.
 - Barrido de arranque (app.js): UNA query de los internos en curso; cierra los
   atrasados en secuencia y arma los timers del resto. Kill-switch
-  CIERRE_BARRIDO_ARRANQUE=0 (escribe en la DB compartida);
+  CIERRE_BARRIDO_ARRANQUE=0 (escribe en la base de su entorno; un server
+  efimero local, en la de staging);
   CIERRE_BARRIDO_ID_ORGANIZACION lo limita a una PyME (test).
 - Llego a la ultima -> FINALIZADO completo; si no -> FINALIZADO incompleto, las
   paradas sin llegada con no_visitada true. Nunca un estado nuevo.
@@ -1077,6 +1113,8 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-cierre-viaje.js):
 - La legacy (POST /api/viajes) no cambio: descripcion opcional, sin motivo.
 
 ### Licencia opcional — en dos pasos por la DB compartida
+(Desde el 15-11-2026 la base ya no es compartida: el motivo de los dos pasos
+desaparecio entre entornos. Ver los PENDIENTES de esta seccion.)
 - Paso A (este pedido): nro_licencia y licencia_vencimiento nullable en la base
   y en Prisma. Sin indices ni unique sobre la licencia y nada la usa para
   decidir nada (ni elegibilidad, ni remito). Las lecturas toleran null sin
@@ -1107,16 +1145,26 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-cierre-viaje.js):
 - Deja datos (no puede borrar usuarios): 2 usuarios, PyME, vehiculo, un viaje
   FINALIZADO con remito y uno CANCELADO por corrida. Cancela al final todo
   viaje que haya quedado vivo. El resto: `node scripts/restos.js --solo sim`.
+  Desde el 15-11-2026 todo eso queda solo en la base de STAGING (CI corre contra
+  staging); los usuarios de Firebase son compartidos.
 - NO registra un chofer sin licencia hasta que production tenga el Paso A.
+  (Production ya lo tiene y desde el 15-11-2026 el simulador escribe solo en
+  staging: la restriccion quedo sin motivo; se saca cuando se decida.)
 
 ### PENDIENTES
 - Cuando este pedido este en main y DESPLEGADO en production: activar
   TEST_LICENCIA_NULL=1 en test-regresion.js (o sacar la variable y que el CASO
   15c/15d corra siempre) y prender LICENCIA_OPCIONAL=true en Railway staging y
   production (las dos a la vez: la DB es compartida).
+  ACTUALIZADO 15-11-2026: el pedido esta en main y las bases estan separadas.
+  TEST_LICENCIA_NULL ya solo escribe en staging, y LICENCIA_OPCIONAL se puede
+  prender POR ENTORNO (staging primero, production despues); ya no tiene que ser
+  a la vez. Queda pendiente decidirlo (no se cambio nada).
 - Limpieza para cuando se separen las DBs (Tarea 3): tabla
   condicion_requerida (en lo interno), series_viaje.condiciones y, si el
-  marketplace no vuelve, el enum TipoCondicion y condicion_vehiculo.
+  marketplace no vuelve, el enum TipoCondicion y condicion_vehiculo. Las bases
+  ya estan separadas (15-11-2026): se puede planificar, expand / contract y con
+  autorizacion (Tarea 3 queda para Firebase y R2).
 - Motivo en el remito PDF, si se quiere.
 - HECHO en la Tarea 6: el `parsed.error.errors[0]` de conductores.controller
   (500 con un body invalido) y PUT /mis-vehiculos/undefined (500).
@@ -1280,6 +1328,10 @@ igual. test-seguridad verifica que 5 GET /health no generan ni una prisma:query.
 - Relevamiento (2026-10-29): hay UN solo ADMIN en la DB, admin-test@fleter.com
   (id_usuario 6), la cuenta de las suites. Con la DB compartida es el admin REAL
   de production, y su password estuvo commiteada (sigue en el historial de git).
+  OJO desde el 15-11-2026: la base de production es una COPIA (pg_dump) de la
+  compartida, asi que admin-test TAMBIEN tiene fila ADMIN alli, y Firebase sigue
+  compartido: con su password SIGUE entrando al panel de production. Las
+  propuestas de abajo siguen vigentes.
   No hay endpoint de alta: scripts/crear-admin.js (Firebase + DB). Autenticacion
   = verificarToken (sin checkRevoked) + requireRol('ADMIN'); sin MFA. Puede: ver
   usuarios (con email, DNI, telefono) y viajes, estadisticas, y cancelar
@@ -1296,12 +1348,14 @@ igual. test-seguridad verifica que 5 GET /health no generan ni una prisma:query.
   2. ADMIN_PERMITIDOS (emails o id_usuario) chequeado en admin.routes.js: en
      production solo los admins reales; sin la variable (local / tests) cualquier
      ADMIN. Asi admin-test no sirve contra production aunque la DB siga
-     compartida.
+     compartida. (Con las bases separadas, la alternativa es borrar o degradar
+     la fila de admin-test en la base de production; Firebase es compartido, asi
+     que NO borrar la cuenta de Firebase: la usan las suites contra staging.)
   3. verifyIdToken(token, true) (checkRevoked) en las rutas de admin, para que
      deshabilitar a alguien en Firebase corte en el acto, y MFA (TOTP de
      Identity Platform) para los admins.
   4. Auditoria de lecturas del admin (quien vio que usuario) cuando se separen
-     las DBs.
+     las DBs (separadas desde el 15-11-2026).
 
 ### PENDIENTES
 - Ver "Cuentas de admin".
@@ -1569,6 +1623,8 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js):
   viejo) puede cerrar un viaje v2 de staging (barrido, timer, perezoso) con la v1
   sobre las tarifas v2 (precio_real raro, precio_medido null), o editarlo con la
   API vieja. Achicar la ventana; el dataset filtra version 2 y precio_medido.
+  RESUELTO por la separacion de bases (15-11-2026): el proceso de production ya
+  no ve los viajes de staging.
 - Las estadisticas y el fee del admin suman precio_real, que en v2 incluye IVA y
   peajes.
 - TRUST_PROXY default 2: verificar las IPs de rl:general:* en staging.
@@ -1579,7 +1635,8 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js):
 - Peajes: el codigo VIEJO (production antes del merge a main) que edite un viaje
   con peajes de Google lo recalcula sin ellos (fuente NINGUNA) y deja
   peajes_google_ida desactualizado; el cierre viejo usa snapshot.entradas.peajes
-  (sin problema). Achicar la ventana develop -> main.
+  (sin problema). Achicar la ventana develop -> main. RESUELTO por la separacion
+  de bases (15-11-2026): ya no hay codigo viejo de otro entorno sobre la misma base.
 - Usar metodo_cobro / parametros_cobro del vinculo (sigue pendiente del Paso 1).
 - Los datos personales de la auditoria (legacy).
 - Hacer atomico el acumulado GPS (Lua) si los pings se vuelven mas frecuentes.
@@ -1619,8 +1676,10 @@ scripts/test-permisos.js, scripts/backfill-permisos.js.
 - Admin: PUT /api/admin/organizaciones/:id/dueno { id_usuario } (miembro activo),
   misma atomicidad (updateMany condicionado al dueño leido); el anterior, si sigue
   activo, queda con todos los permisos.
-- DUEÑO HUERFANO (id_dueno null o su membresia inactiva; lo puede dejar el codigo
-  VIEJO de production mientras la DB este compartida): obtenerAcceso lo resuelve
+- DUEÑO HUERFANO (id_dueno null o su membresia inactiva; lo dejaba el codigo
+  VIEJO de production mientras la DB era compartida, hasta el 15-11-2026; hoy lo
+  traen las filas anteriores al backfill, copiadas a las dos bases, o el proceso
+  viejo durante un deploy): obtenerAcceso lo resuelve
   PEREZOSO antes de contestar (resolverDuenoHuerfano: lock de la PyME, re-lee,
   RESPONSABLE activo mas antiguo; si no hay, el miembro activo mas antiguo;
   updateMany condicionado al id_dueno leido; historial DUENO_PEREZOSO; despues
@@ -1728,6 +1787,24 @@ historial (dueño), paginado (page, limit <= 100). Revocar invitacion NO deja fi
   resumen "Todo" 0,5 ms (seq scan elegido por tamaño); un dia con seqscan off ->
   Index Cond (id_organizacion, fecha_programada >= .., < ..) sobre el indice nuevo;
   las 4 queries en paralelo ~110 ms en caliente (~500 ms con conexiones en frio).
+  CORRECCION (15-11-2026, Postgres 18.7, branch staging): lo del indice NO se
+  reproduce. `timestamp >= timestamptz` es un operador CRUZADO de la familia btree
+  datetime_ops (volatilidad stable), asi que el rango es Index Cond tambien sin la
+  conversion, con plan custom y con plan GENERICO (force_generic_plan, como una
+  sentencia preparada). Lo que SI pasa: el operador cruzado interpreta la COLUMNA
+  con el TimeZone de la SESION. Prueba: ventana cerrada de 1 dia, query cruda sin
+  conversion -> 0 filas con GMT y 6 con America/Argentina/Buenos_Aires; con
+  fechaUtc -> 0 y 0; el ORM -> 0 y 0. Hoy la sesion de Neon es GMT (resultado
+  correcto); la conversion del PARAMETRO lo blinda.
+- FECHAS EN SQL CRUDO (regla): toda comparacion de una columna de fecha con un
+  parametro en $queryRaw / Prisma.sql va con fechaUtc(param)
+  (src/services/sql-fechas.js; analytics y las 2 queries de
+  GET /api/admin/estadisticas). Nunca convertir la columna. El ORM no lo necesita:
+  el engine bindea el parametro con el tipo de la columna (SQL generado sin cast:
+  `"fecha_programada" >= $2`; misma prueba de TimeZone sin cambio). Relevamiento
+  completo de las queries crudas: solo esas 3 comparaban fechas; las asignaciones
+  (vinculo-chofer: fecha_baja / actualizado_en = ${ahora}; precio-pagado: now())
+  no comparan y dependen de que la sesion sea GMT.
 - Rango (analytics-rango.js): fechas locales inclusivas; sin desde = desde la
   creacion ("Todo", periodo_anterior null); sin hasta = hoy; sin nada = mes
   actual completo. agrupar dia | semana (bloques de 7 desde `desde`, NO lunes) |
@@ -1757,9 +1834,13 @@ MIEMBRO; activos no dueños con permisos_actualizados_en null -> TODOS. Lo corre
 Samuel UNA vez, DESPUES del deploy de main (antes, una membresia del canje del
 codigo viejo recibiria todos los permisos en una segunda corrida). Dry-run del
 15-11-2026: 35 PyMEs, todas sin id_dueno.
+Desde el 15-11-2026 hay DOS bases y las dos arrancaron con los mismos datos: el
+backfill se corre en CADA una (staging con el .env; production con el string
+DIRECTO de main solo para ese comando), siempre despues de que ese entorno tenga
+el codigo nuevo.
 
 ### PENDIENTES
-- Correr el backfill despues del deploy de main.
+- Correr el backfill despues del deploy de main (en las dos bases).
 - "Borrar PyME" (Tarea 4): solo el dueño, con la PyME bloqueada; y borrar cuenta:
   negarlo mientras el usuario sea dueño de una PyME activa.
 - Historial de revocar invitaciones, si se quiere (hoy no esta en el enum).
@@ -1864,7 +1945,9 @@ RADIO_CONFIRMACION_METROS de esa parada.
 
 - La columna qr_token queda en el schema pero SIN USO: la DB de Neon esta
   compartida con produccion y dropear columnas ahi es destructivo. Se
-  dropea cuando se separen las DBs por environment. Sigue apareciendo en
+  dropea cuando se separen las DBs por environment (separadas desde el
+  15-11-2026: dropear sigue siendo destructivo; expand / contract, en las dos
+  bases y con autorizacion). Sigue apareciendo en
   las respuestas que serializan la fila cruda de la parada; API.md avisa
   que se ignore.
 
@@ -2291,7 +2374,8 @@ duracion_estimada_horas y fecha_reserva.
   Sus 254 valores viejos se calcularon midiendo la SALIDA hacia el origen y no
   son comparables con nada. Queda en el schema por el mismo motivo que
   Parada.qr_token: la DB de Neon esta compartida con produccion y dropear
-  columnas ahi es destructivo. Se limpia cuando se separen las DBs.
+  columnas ahi es destructivo. Se limpia cuando se separen las DBs (separadas
+  desde el 15-11-2026: mismo criterio que qr_token).
 - El CAMPO puntualidad_inicio de las respuestas de la API es OTRA COSA: se
   calcula en el read con calcularPuntualidadInicio(viaje), midiendo la LLEGADA
   al origen contra fecha_programada, con los mismos umbrales de siempre
@@ -2449,8 +2533,9 @@ aviso programado".
   query y NO se avisan: emitir al arrancar seria tirar el evento al vacio
   (todavia no hay nadie conectado). Esos los cubre el flag `vencido`.
 - DIFERENCIA 2 — este barrido NO lleva kill-switch tipo
-  RESERVA_BARRIDO_ARRANQUE. Aquel lo necesita porque ESCRIBE en la DB de Neon
-  compartida con produccion (libera reservas reales); este solo LEE y arma
+  RESERVA_BARRIDO_ARRANQUE. Aquel lo necesita porque ESCRIBE en la base (libera
+  reservas; hasta el 15-11-2026 la base era compartida con produccion y eran
+  reservas reales; hoy un server efimero local escribe en staging); este solo LEE y arma
   timers en memoria del proceso. Un server efimero de test que llegue a emitir
   viaje:vencido de un viaje real lo emite a sus propios rooms, y como no hay
   adapter de Redis nadie del lado de :3000 lo recibe.
@@ -2572,12 +2657,13 @@ RESERVA_TIMEOUT_MINUTOS=10        (default en codigo si no esta en .env;
                                    (= 6 segundos). Con parseInt, '0.1' daba 0,
                                    falsy, y caia al default 10 en silencio)
 RESERVA_BARRIDO_ARRANQUE=1        (SOLO para tests: =0 desactiva el barrido de
-                                   arranque. La DB de Neon esta COMPARTIDA con
-                                   produccion, asi que un server efimero con
+                                   arranque. Un server efimero local escribe en
+                                   la base de STAGING (la del .env), asi que con
                                    RESERVA_TIMEOUT_MINUTOS chico barreria al
                                    levantar toda reserva de mas de unos
-                                   segundos, incluidas las reales. En
-                                   produccion NO se setea nunca)
+                                   segundos de staging. Hasta el 15-11-2026 la
+                                   base era COMPARTIDA con produccion e incluia
+                                   las reales. En produccion NO se setea nunca)
 RADIO_CONFIRMACION_METROS=50      (default en codigo si no esta en .env;
                                    antes el radio estaba fijo en 200. Se usa en
                                    DOS lugares y en ninguno mas: confirmar-parada
@@ -2597,15 +2683,16 @@ VENTANA_INICIO_DESPUES_MINUTOS=90  [fecha - ANTES, fecha + DESPUES]; viaje a
                                    es tambien cuando un ASIGNADO / CONFIRMADO
                                    VENCE. parseFloat (los tests usan 0.05 = 3 s);
                                    basura / negativo / vacio -> default. Se leen
-                                   en cada uso. MISMO valor en staging y
-                                   produccion mientras la DB este compartida:
-                                   los dos procesos vencen viajes de la misma DB)
+                                   en cada uso. RECOMENDADO el mismo valor en
+                                   staging y produccion (lo probado en staging
+                                   vale para production). Hasta el 15-11-2026
+                                   era obligatorio: base compartida)
 VENCIMIENTO_BARRIDO_ARRANQUE=1    (SOLO tests: =0 apaga el barrido de arranque
                                    de los viajes de PyME, que ESCRIBE (vence) y
                                    arma timers con la ventana del proceso. Un
                                    server efimero con ventana de segundos
-                                   venceria viajes reales. En produccion NO se
-                                   setea)
+                                   venceria los viajes de staging de los demas.
+                                   En produccion NO se setea)
 MARKETPLACE_HABILITADO=false      (solo 'true' o '1' prenden; ver "Viaje
 CALIFICACIONES_HABILITADAS=false   interno — Flags". Se leen en cada request)
 TEST_USER_EMAIL / TEST_USER_PASSWORD (cuenta del e2e; mismos valores que los
@@ -2646,8 +2733,9 @@ GOOGLE_MAPS_API_KEY               (con Routes API habilitada. Sin key, crear /
 
 INVITACION_SECRETO                (SIN default: es un secreto. Sin el, el server
                                    arranca y los endpoints de invitaciones dan
-                                   503. MISMO valor en staging y produccion
-                                   mientras la DB este compartida)
+                                   503. Conviene DISTINTO por entorno (cada base
+                                   tiene sus codigos; se rota en la Tarea 3).
+                                   Hasta el 15-11-2026 tenia que ser el mismo)
 INVITACION_VIGENCIA_HORAS=72      (vida de un codigo de invitacion)
 INVITACION_INTENTOS_MAX=5         (rate limit del canje, por usuario Y por IP,
 INVITACION_VENTANA_MINUTOS=15      en Redis. Los tests suben el max: todo sale
@@ -2667,8 +2755,8 @@ CIERRE_EXTENSION_MINUTOS=120      (Tarea 5: si la hora prevista de fin cae
                                    despues del fin del dia, el cierre automatico
                                    es la prevista + esto)
 CIERRE_BARRIDO_ARRANQUE=1         (SOLO tests: =0 apaga el barrido de arranque
-                                   del cierre automatico, que ESCRIBE en la DB
-                                   compartida)
+                                   del cierre automatico, que ESCRIBE en la base
+                                   de su entorno: un server local, en staging)
 CIERRE_BARRIDO_ID_ORGANIZACION    (SOLO tests: limita ese barrido a una PyME)
 CIERRE_FIN_DIA_SEGUNDOS_TEST      (SOLO tests: el "fin del dia" pasa a ser el
                                    inicio + N s. En Railway NUNCA)
@@ -2743,18 +2831,79 @@ MATCHING_TIMEOUT eliminado POR COMPLETO — no queda ningun rastro:
   reserve, o el cliente/admin lo cancele. El evento viaje:cancelado_sin_conductor
   ya no se emite.
 
+## Infraestructura y bases por entorno (desde el 15-11-2026)
+| | staging (develop) | production (main) |
+|---|---|---|
+| Back (Railway) | US East (Virginia) | US East (Virginia) |
+| Redis (Railway) | propio, US East | propio, US East |
+| Postgres (Neon, proyecto "fleter", AWS us-east-1, Postgres 18.7) | branch `staging` | branch `main` |
+| Firebase Auth / R2 | COMPARTIDOS (se separan en la Tarea 3) | COMPARTIDOS |
+- Antes: Railway US West + Neon "fletes-db" en sa-east-1 (Sao Paulo), Postgres
+  17.12, UNA base compartida por los dos entornos. Los datos se copiaron con
+  pg_dump / pg_restore el 15-11-2026: las dos bases arrancaron con los MISMOS
+  datos (incluidos los restos de tests, las cuentas del seed, la cuenta del E2E y
+  admin-test). El proyecto viejo queda sin uso y se borra en 1 a 2 semanas.
+- Conexiones:
+  * .env local: SIEMPRE el string DIRECTO (sin -pooler) del branch STAGING. Lo
+    usan db push, migrate diff, los scripts (backfill, restos, seed) y las suites.
+  * db push contra production: el string DIRECTO del branch main, solo para ese
+    comando (ver "Reglas de migraciones Prisma").
+  * Railway (la app): staging y production usan el string CON pooler (-pooler,
+    PgBouncer de Neon) de su branch. Funciona con Prisma 6 y las transacciones
+    interactivas (verificado con scripts/medir-latencia.js, que crea y cancela
+    viajes). El pooler NUNCA para db push ni migrate. OJO: la regresion y las
+    suites corren con el DIRECTO (el .env local), asi que no ejercitan el pooler;
+    lo ejercitan el deploy de staging, el e2e y el simulador en CI.
+- TimeZone de la sesion en Neon: GMT (verificado en el branch staging el
+  15-11-2026). Las escrituras con now() / ${Date} en SQL crudo y los DEFAULT
+  CURRENT_TIMESTAMP dependen de eso; las comparaciones crudas usan fechaUtc
+  (src/services/sql-fechas.js; ver "Fechas en SQL crudo" en "Analytics").
+- QUIEN ESCRIBE DONDE:
+  * Los tests (regresion, suites sueltas, servers efimeros), seed-cuentas-test,
+    restos.js, el e2e y el simulador del front escriben SOLO en STAGING.
+  * Los barridos de arranque (reservas, vencimientos, cierres) escriben en la
+    base de SU entorno; los kill-switches *_BARRIDO_ARRANQUE siguen siendo SOLO
+    tests (un server efimero local escribe en staging, que tambien usan el deploy
+    de staging, el e2e, el simulador y el front).
+  * Production: solo su deploy, y db push / scripts con el string de main pasado
+    a mano para ese comando (backfill-permisos, limpiezas con autorizacion).
+- FIREBASE COMPARTIDO: una cuenta creada en un entorno NO tiene fila en la base
+  del otro (ahi cualquier request autenticado da 404 "Usuario no registrado", y
+  registrarse con el mismo email choca con Firebase). Las cuentas anteriores al
+  15-11-2026 existen en las dos bases (copia). Los "huerfanos de Firebase" de
+  restos.js son huerfanos respecto de STAGING.
+- Medicion de la mudanza (scripts/medir-latencia.js contra staging, 5 rondas,
+  MEDIANA en ms; antes = Railway US West + Neon sa-east-1, despues = Railway US
+  East + Neon us-east-1, version dfe81c7). Medido desde Argentina: /health es la
+  red pura.
+  | pedido | antes | despues |
+  |---|---|---|
+  | GET /health | 304 | 187 |
+  | GET /api/auth/me | 977 | 311 |
+  | GET viajes (lista) | 2568 | 361 |
+  | GET viajes/:idViaje | 2371 | 308 |
+  | GET analytics | 2390 | 288 |
+  | POST estimar-precio | 1044 | 366 |
+  | POST viajes (crear) | 5137 | 400 |
+  | POST viajes/:id/cancelar | 2661 | 306 |
+  El grueso era la ida y vuelta Railway (US West) <-> Neon (Sao Paulo) por cada
+  query: los pedidos con varias queries bajaron de 2,3-5 s a 0,3-0,4 s.
+
 ## Deploy
-- Railway: production (main) / staging (develop).
-- DB Neon COMPARTIDA entre ambos. Redis separado por environment.
-- Variables que tienen que valer LO MISMO en los dos environments mientras la
-  DB sea compartida: INVITACION_SECRETO, VENTANA_INICIO_ANTES_MINUTOS y
-  VENTANA_INICIO_DESPUES_MINUTOS (los dos procesos vencen viajes de la misma DB),
-  y CIERRE_EXTENSION_MINUTOS (los dos procesos cierran solos viajes de la misma
-  DB).
-  Conviene que MAX_PARADAS_POR_VIAJE y las PRECIO_* tambien valgan lo mismo (un
-  viaje creado en un environment se edita desde el otro; el cierre usa el
-  snapshot del viaje igual). LICENCIA_OPCIONAL se prende en los
-  dos a la vez, y solo con el Paso A en production.
+- Railway: production (main) / staging (develop), los dos en US East.
+- Base PROPIA por entorno (branch staging / main de Neon; ver "Infraestructura y
+  bases por entorno"). Redis separado por environment. Hasta el 15-11-2026 la DB
+  de Neon era COMPARTIDA entre ambos.
+- Variables que antes tenian que valer LO MISMO en los dos environments (base
+  compartida: los dos procesos vencian y cerraban viajes de la misma DB, y un
+  viaje creado en uno se editaba desde el otro): INVITACION_SECRETO,
+  VENTANA_INICIO_ANTES_MINUTOS, VENTANA_INICIO_DESPUES_MINUTOS,
+  CIERRE_EXTENSION_MINUTOS, PRECIO_*, PEAJES_*, MAX_PARADAS_POR_VIAJE y
+  RADIO_CONFIRMACION_METROS. Ya NO es obligatorio, pero es RECOMENDADO mantener
+  staging igual a production, para que lo que se prueba en staging valga para
+  production. Excepcion: INVITACION_SECRETO conviene que sea DISTINTO por
+  entorno cuando se rote en la Tarea 3 (cada base tiene sus codigos).
+  LICENCIA_OPCIONAL ya se puede prender por entorno (staging primero).
 - RADIO_CONFIRMACION_METROS esta en 200 en staging y production (el default de
   codigo es 50). El contrato del front (e2e/sim/CONTRATO-FINALIZAR.md) lo
   documenta asi.
@@ -2799,14 +2948,18 @@ MATCHING_TIMEOUT eliminado POR COMPLETO — no queda ningun rastro:
 - El e2e usa los mismos secrets de siempre (TEST_API_URL, FIREBASE_WEB_API_KEY,
   TEST_USER_EMAIL, TEST_USER_PASSWORD) y resuelve solo la PyME y el chofer (via
   /api/auth/me y la lista de choferes). Crea un viaje y lo CANCELA (tambien en
-  afterAll): staging comparte la DB con produccion.
+  afterAll): la base de staging la usan tambien el front y el simulador (hasta el
+  15-11-2026 era ademas la de produccion).
 - Paso "Simulador del front" (despues del E2E, `if: !cancelled()`, 10 min):
   `npm ci --omit=dev && npm run sim` en e2e/sim, con FLETER_API =
   TEST_API_URL y el secret FIREBASE_WEB_API_KEY. Deja sus cuentas
-  sim+...@fleter.test en la DB compartida (ver "Simulador del front").
-- ORDEN con un cambio de schema: el db push va ANTES del merge a develop (el
-  deploy de staging escribe las columnas nuevas apenas sube; si no estan, el
-  E2E y el simulador fallan).
+  sim+...@fleter.test en la base de staging (ver "Simulador del front").
+- El CI escribe SOLO en staging (e2e y simulador contra TEST_API_URL = staging).
+- ORDEN con un cambio de schema: el db push a STAGING va ANTES del merge a
+  develop (el deploy de staging escribe las columnas nuevas apenas sube; si no
+  estan, el E2E y el simulador fallan), y el db push a PRODUCTION va ANTES del
+  merge a main (mismo motivo con el deploy de production). Ver "Reglas de
+  migraciones Prisma".
 
 ## Comandos
 npm run dev / npm run lint / npm run test
@@ -2814,7 +2967,11 @@ npm run test:regresion                     (TODAS las suites de abajo en serie,
                                             con server propio en :3900; ver
                                             "Regresion y limpieza de tests".
                                             --solo a,b / --desde x)
-node scripts/restos.js                     (restos de tests en la DB compartida:
+node scripts/restos.js                     (restos de tests en la base del .env
+                                            (STAGING); los de antes del
+                                            15-11-2026 quedaron copiados tambien
+                                            en production y este script no los
+                                            ve:
                                             SOLO cuenta; --borrar borra, --solo
                                             elige categorias; `sim` = lo que deja
                                             el simulador del front)
@@ -2997,7 +3154,27 @@ node scripts/backfill-permisos.js [--dry-run] (Dueño y permisos: id_dueno de la
                                             PyMEs viejas, rol coherente y TODOS
                                             los permisos a los miembros previos.
                                             Idempotente. Correrlo UNA vez despues
-                                            del deploy de main)
+                                            del deploy de main, en CADA base)
+node scripts/medir-latencia.js --api <url> [--rondas 5] [--crear]
+                                           (latencia del backend DESPLEGADO. Login
+                                            con TEST_USER_EMAIL / PASSWORD, su PyME
+                                            y un chofer con vehiculo (E2E000 si
+                                            esta). Cada pedido N rondas en serie:
+                                            frio / mediana / peor en ms, y mediana
+                                            menos /health (sin DB = red pura) = lo
+                                            que tardan el server y la base. Mide
+                                            /health, /me, lista, detalle,
+                                            analytics y estimar-precio; con
+                                            --crear, crear + cancelar (cancela al
+                                            final lo que haya quedado vivo). Sin
+                                            --crear no escribe, pero estimar-precio
+                                            gasta Google (1 Pro por ronda + la
+                                            Enterprise de peajes sin cache). Nunca
+                                            imprime tokens. Imprime version y
+                                            capacidades de /health (version sale
+                                            null en un deploy sin
+                                            RAILWAY_GIT_COMMIT_SHA). Corta si el
+                                            usuario no tiene PyME o chofer)
 node scripts/rotar-password-admin-test.js  (rota la password de admin-test en
                                             Firebase a TEST_ADMIN_PASSWORD y
                                             verifica el login. Solo Firebase)
@@ -3128,6 +3305,12 @@ el guard de protegidos sigue valiendo). Por defecto SOLO CUENTA; --borrar
 borra, --solo elige. El --restos de test-viaje-interno y test-lugares-series
 delega aca y TAMBIEN es solo conteo salvo --borrar (CAMBIO: antes borraba
 directo).
+Desde el 15-11-2026 cuenta y borra en la base del .env (STAGING); los HUERFANOS
+de Firebase son huerfanos respecto de staging (Firebase sigue compartido). Los
+restos anteriores a esa fecha quedaron COPIADOS tambien en la base de production
+y este script no los ve. PENDIENTE: limpiarlos alla (con el string de main solo
+para ese comando y con autorizacion; el borrado de Firebase NO se repite: es
+compartido y ya se hizo desde staging).
 
 ### Intermitentes arreglados (sin tocar logs de produccion)
 - test-timeout-reserva CASO 4d y test-viajes-vencidos CASO 5b: esperarLinea

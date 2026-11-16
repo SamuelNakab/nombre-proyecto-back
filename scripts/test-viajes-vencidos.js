@@ -57,12 +57,17 @@ const ENV_SIN_ANTICIPACION = {
   CIERRE_BARRIDO_ARRANQUE: '0',
 };
 
-// Segundos hasta la fecha_programada de los viajes de prueba, y margen para
-// mirar el resultado despues de que el aviso tendria que haber disparado.
+// Segundos MINIMOS hasta la fecha_programada de los viajes de prueba, y margen
+// MINIMO para mirar el resultado despues de que el aviso tendria que haber
+// disparado. Los plazos reales salen de la latencia medida en cada server
+// (calibrar / segundosPara / margenMs): desde el 15-11-2026 las suites locales
+// corren desde Argentina contra la base en us-east-1 (~200 ms por query; crear un
+// viaje legacy tarda 3-7 s) y 10 s fijos ya no alcanzaban.
 const EN_SEGUNDOS = 10;
 const MARGEN_MS = 5000;
 
-// Los viajes que crea el script quedan en la DB compartida con produccion: se
+// Los viajes que crea el script quedan en la base de staging (la del .env, que
+// usan tambien el deploy de staging, el e2e, el simulador y el front): se
 // cancelan todos al final para no dejar basura colgada en BUSCANDO_CONDUCTOR.
 const creados = [];
 
@@ -158,11 +163,35 @@ async function crearViajePorVencer(base, clienteToken, segundos = EN_SEGUNDOS) {
   );
   if (status !== 201) throw new Error(`crearViaje fallo (${status}): ${JSON.stringify(data)}`);
   creados.push(data.id_viaje);
-  return { id_viaje: data.id_viaje, respuesta: data };
+  return { id_viaje: data.id_viaje, respuesta: data, fechaMs: new Date(fecha).getTime() };
 }
 
 const estadoDe = (id_viaje) => prisma.viaje.findUnique({ where: { id_viaje } });
 const detalle = (base, token, id) => api(base, 'GET', `/api/viajes/${id}`, null, token);
+
+// Calentamiento + medicion en el MISMO server efimero: crear (fecha a +10 min, no
+// vence), leer y cancelar. Los plazos de los casos salen de aca. El primer crear
+// de un server recien levantado es el mas lento (conexiones en frio): la
+// estimacion queda del lado conservador.
+async function calibrar(base, clienteToken) {
+  const t0 = Date.now();
+  const { id_viaje } = await crearViajePorVencer(base, clienteToken, 600);
+  const tCrear = Date.now() - t0;
+  const t1 = Date.now();
+  await detalle(base, clienteToken, id_viaje);
+  const tLeer = Date.now() - t1;
+  await api(base, 'POST', `/api/viajes/${id_viaje}/cancelar-cliente`, { motivo: 'calibracion' }, clienteToken);
+  console.log(`  latencia medida: crear ${tCrear} ms, leer ${tLeer} ms`);
+  return { tCrear, tLeer };
+}
+
+// `pedidos` = requests del caso antes de mirar "antes de la hora", cada uno
+// costeado como un crear, x2 de margen, minimo EN_SEGUNDOS.
+const segundosPara = (lat, pedidos) => Math.max(EN_SEGUNDOS, Math.ceil((2 * pedidos * lat.tCrear) / 1000));
+const margenMs = (lat) => Math.max(MARGEN_MS, 4 * lat.tLeer);
+// Espera hasta la fecha_programada del viaje + el margen (no SEGUNDOS desde
+// ahora: los pedidos del caso ya consumieron parte del plazo).
+const esperarPasadaLaHora = (fechaMs, lat) => esperar(Math.max(0, fechaMs - Date.now()) + margenMs(lat));
 
 async function cleanup(sockets = []) {
   for (const s of sockets) {
@@ -248,7 +277,8 @@ async function main() {
     const cli = await espia(base, clienteToken);
     const con = await espia(base, condToken);
 
-    const { id_viaje, respuesta } = await crearViajePorVencer(base, clienteToken);
+    const lat = await calibrar(base, clienteToken);
+    const { id_viaje, respuesta, fechaMs } = await crearViajePorVencer(base, clienteToken, segundosPara(lat, 2));
 
     paso(
       'CASO 1a: POST /api/viajes devuelve vencido=false al crear',
@@ -256,15 +286,19 @@ async function main() {
       `vencido=${respuesta.vencido}`
     );
 
-    // Todavia dentro de la ventana: ni flag ni evento.
+    // Todavia dentro de la ventana: ni flag ni evento. Si la respuesta llego
+    // DESPUES de la hora, el chequeo no prueba nada: falla diciendolo.
     const rAntes = await detalle(base, clienteToken, id_viaje);
+    const aTiempo = Date.now() < fechaMs;
     paso(
       'CASO 1b: antes de su hora, vencido=false y nadie recibio el evento',
-      rAntes.data.vencido === false && !cli.vencidos.has(id_viaje),
-      `vencido=${rAntes.data.vencido} evento=${cli.vencidos.has(id_viaje)}${desc(rAntes)}`
+      aTiempo && rAntes.data.vencido === false && !cli.vencidos.has(id_viaje),
+      aTiempo
+        ? `vencido=${rAntes.data.vencido} evento=${cli.vencidos.has(id_viaje)}${desc(rAntes)}`
+        : `la ventana no alcanzo (latencia: crear ${lat.tCrear} ms, leer ${lat.tLeer} ms)`
     );
 
-    await esperar(EN_SEGUNDOS * 1000 + MARGEN_MS);
+    await esperarPasadaLaHora(fechaMs, lat);
 
     const ev = cli.vencidos.get(id_viaje);
     paso(
@@ -320,8 +354,8 @@ async function main() {
     const con = await espia(base, condToken);
     const ger = await espia(base, gerenteToken);
 
-    const SEGUNDOS = 15;
-    const { id_viaje } = await crearViajePorVencer(base, clienteToken, SEGUNDOS);
+    const lat = await calibrar(base, clienteToken);
+    const { id_viaje, fechaMs } = await crearViajePorVencer(base, clienteToken, segundosPara(lat, 3));
     await api(base, 'POST', `/api/viajes/${id_viaje}/reservar`, { id_empresa: empId }, gerenteToken);
     const rAsg = await api(
       base,
@@ -337,7 +371,7 @@ async function main() {
       `estado=${asignado.estado}${desc(rAsg)}`
     );
 
-    await esperar(SEGUNDOS * 1000 + MARGEN_MS);
+    await esperarPasadaLaHora(fechaMs, lat);
 
     const ev = cli.vencidos.get(id_viaje);
     paso(
@@ -387,8 +421,8 @@ async function main() {
     const con = await espia(base, condToken);
     const ger = await espia(base, gerenteToken);
 
-    const SEGUNDOS = 15;
-    const { id_viaje } = await crearViajePorVencer(base, clienteToken, SEGUNDOS);
+    const lat = await calibrar(base, clienteToken);
+    const { id_viaje, fechaMs } = await crearViajePorVencer(base, clienteToken, segundosPara(lat, 4));
     await api(base, 'POST', `/api/viajes/${id_viaje}/reservar`, { id_empresa: empId }, gerenteToken);
     await api(
       base,
@@ -408,7 +442,7 @@ async function main() {
       `estado=${iniciado.estado}${desc(rIni)}`
     );
 
-    await esperar(SEGUNDOS * 1000 + MARGEN_MS);
+    await esperarPasadaLaHora(fechaMs, lat);
 
     paso(
       'CASO 3b: pasada la hora NADIE recibe viaje:vencido',
@@ -435,7 +469,8 @@ async function main() {
     const cli = await espia(base, clienteToken);
     const con = await espia(base, condToken);
 
-    const { id_viaje } = await crearViajePorVencer(base, clienteToken);
+    const lat = await calibrar(base, clienteToken);
+    const { id_viaje, fechaMs } = await crearViajePorVencer(base, clienteToken, segundosPara(lat, 2));
 
     const rCan = await api(base, 'POST', `/api/viajes/${id_viaje}/cancelar-cliente`, null, clienteToken);
     const cancelado = await estadoDe(id_viaje);
@@ -445,7 +480,7 @@ async function main() {
       `estado=${cancelado.estado}${desc(rCan)}`
     );
 
-    await esperar(EN_SEGUNDOS * 1000 + MARGEN_MS);
+    await esperarPasadaLaHora(fechaMs, lat);
 
     paso(
       'CASO 4b: pasada la hora NADIE recibe viaje:vencido',
@@ -533,11 +568,12 @@ async function main() {
     const cli = await espia(base, clienteToken);
     const ger = await espia(base, gerenteToken);
 
-    const { id_viaje } = await crearViajePorVencer(base, clienteToken);
+    const lat = await calibrar(base, clienteToken);
+    const { id_viaje, fechaMs } = await crearViajePorVencer(base, clienteToken, segundosPara(lat, 2));
     const rRes = await api(base, 'POST', `/api/viajes/${id_viaje}/reservar`, { id_empresa: empId }, gerenteToken);
     paso('CASO 6a: el gerente reserva y no asigna', rRes.status === 200, `status=${rRes.status}`);
 
-    await esperar(EN_SEGUNDOS * 1000 + MARGEN_MS);
+    await esperarPasadaLaHora(fechaMs, lat);
 
     const enDb = await estadoDe(id_viaje);
     paso(

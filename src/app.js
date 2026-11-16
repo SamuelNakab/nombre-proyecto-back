@@ -111,10 +111,12 @@ const io = inicializarSockets(httpServer, { origenPermitido: corsConfig.permitid
 // Ver programarTimeoutReserva en reserva.service.js — el timeout de cada reserva
 // es un setTimeout propio, no un setInterval que pollea la DB.
 //
-// RESERVA_BARRIDO_ARRANQUE=0 lo desactiva. Existe SOLO para los tests: la DB de
-// Neon esta compartida con produccion, asi que un server efimero levantado con
+// RESERVA_BARRIDO_ARRANQUE=0 lo desactiva. Existe SOLO para los tests: un server
+// efimero local escribe en la base de STAGING (la del .env, que tambien usan el
+// deploy de staging, el e2e, el simulador y el front), asi que levantado con
 // RESERVA_TIMEOUT_MINUTOS=0.1 (6 segundos) barreria al arrancar TODA reserva de
-// mas de 6 segundos, incluidas las reales. En produccion no se setea nunca.
+// mas de 6 segundos de esa base. (Hasta el 15-11-2026 la base era compartida con
+// produccion y barria reservas reales.) En produccion no se setea nunca.
 // Con MARKETPLACE_HABILITADO en false tampoco corre: no hay reservas nuevas, y
 // las que quedaran se liberarian al pool dormido.
 if (process.env.RESERVA_BARRIDO_ARRANQUE === '0') {
@@ -138,7 +140,7 @@ if (process.env.RESERVA_BARRIDO_ARRANQUE === '0') {
 // cubre el flag `vencido` del read. Ver vencimiento.service.js.
 //
 // A diferencia del de reservas, este NO lleva kill-switch: no escribe nada en la
-// DB de Neon compartida con produccion, solo lee y arma timers en memoria.
+// base, solo lee y arma timers en memoria.
 barridoInicialVencimientos(io).catch((e) => {
   console.error('[viaje-vencido] barrido de arranque fallo:', e.message);
   reportarError(e, { contexto: 'barrido:vencimientos' });
@@ -149,9 +151,11 @@ barridoInicialVencimientos(io).catch((e) => {
 // ahora; al resto se le arma el timer por el tiempo restante.
 //
 // ESTE si lleva kill-switch (VENCIMIENTO_BARRIDO_ARRANQUE=0, SOLO tests): a
-// diferencia del aviso legacy, ESCRIBE en la DB compartida con produccion y arma
-// timers con la VENTANA_INICIO_DESPUES_MINUTOS de ESTE proceso. Un server
-// efimero de test con una ventana de segundos venceria viajes reales.
+// diferencia del aviso legacy, ESCRIBE en la base de su entorno (un server
+// efimero local: la de staging) y arma timers con la
+// VENTANA_INICIO_DESPUES_MINUTOS de ESTE proceso. Un server efimero de test con
+// una ventana de segundos venceria los viajes de staging de los demas (deploy de
+// staging, e2e, simulador, front).
 if (process.env.VENCIMIENTO_BARRIDO_ARRANQUE === '0') {
   console.log('[viaje-vencido] barrido de arranque del ciclo interno DESACTIVADO (VENCIMIENTO_BARRIDO_ARRANQUE=0)');
 } else {
@@ -165,10 +169,11 @@ if (process.env.VENCIMIENTO_BARRIDO_ARRANQUE === '0') {
 // su cierre automatico (fin del dia) mientras el proceso estaba caido se cierran
 // ahora (FINALIZADO, completo o incompleto); al resto se le arman los timers.
 //
-// Lleva kill-switch (CIERRE_BARRIDO_ARRANQUE=0, SOLO tests): ESCRIBE en la DB
-// compartida con produccion, y un server efimero con CIERRE_FIN_DIA_SEGUNDOS_TEST
-// cerraria viajes reales. CIERRE_BARRIDO_ID_ORGANIZACION (SOLO tests) lo limita a
-// una PyME: lo usa el test del barrido.
+// Lleva kill-switch (CIERRE_BARRIDO_ARRANQUE=0, SOLO tests): ESCRIBE en la base
+// de su entorno (un server efimero local: la de staging), y uno con
+// CIERRE_FIN_DIA_SEGUNDOS_TEST cerraria los viajes de staging de los demas.
+// CIERRE_BARRIDO_ID_ORGANIZACION (SOLO tests) lo limita a una PyME: lo usa el
+// test del barrido.
 if (process.env.CIERRE_BARRIDO_ARRANQUE === '0') {
   console.log('[cierre-automatico] barrido de arranque DESACTIVADO (CIERRE_BARRIDO_ARRANQUE=0)');
 } else {

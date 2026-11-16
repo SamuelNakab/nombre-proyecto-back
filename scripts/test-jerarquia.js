@@ -25,6 +25,17 @@ function paso(nombre, ok, detalle = '') {
 function esperar(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
+// Espera POR CONDICION (poll cada `cada` ms, hasta `ms`): para eventos que salen
+// despues de varias queries. Desde el 15-11-2026 las suites locales van contra la
+// base en us-east-1 (~200 ms por query) y las esperas fijas cortas no alcanzan.
+async function esperarHasta(cond, ms = 15000, cada = 200) {
+  const limite = Date.now() + ms;
+  while (Date.now() < limite) {
+    if (await cond()) return true;
+    await esperar(cada);
+  }
+  return cond();
+}
 
 // `base` alterna: el CASO 8 corre contra un server efimero propio, con otro
 // RESERVA_TIMEOUT_MINUTOS. El resto de los casos usan el default (:3000).
@@ -360,7 +371,7 @@ async function main() {
   await esperar(1500);
   condAsigA.delete(v13);
   sA.emit('viaje:aceptar', { id_viaje: v13 });
-  await esperar(1800);
+  await esperarHasta(() => condAsigA.has(v13));
   const v13Db = await estadoDe(v13);
   paso('CASO 13: conductor afiliado acepta con su vehiculo propio → CONDUCTOR_ASIGNADO, sin empresa', v13Db.estado === 'CONDUCTOR_ASIGNADO' && v13Db.id_conductor === condAId && v13Db.id_empresa === null && condAsigA.has(v13), `estado=${v13Db.estado} id_empresa=${v13Db.id_empresa} evento=${condAsigA.has(v13)}`);
 

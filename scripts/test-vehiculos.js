@@ -284,11 +284,15 @@ async function main() {
       // ("Debes seleccionar un vehiculo" / { error }) y no se veia porque nunca
       // llegaba a loguearse (usaba la key de Maps para Firebase).
 
-      // C3: Intentar aceptar con vehiculo de otro conductor
+      // C3: Intentar aceptar con vehiculo de otro conductor. El tope es solo el
+      // techo: la promesa se resuelve apenas llega el evento. Era 3 s; desde el
+      // 15-11-2026 (base en us-east-1, ~200 ms por query desde Argentina) las 5
+      // queries del aceptar, mezcladas con las de unirse a las salas del socket
+      // recien conectado, no siempre entraban.
       const errorOtroVehiculo = await new Promise((resolve) => {
         socketConductor.once('error', (e) => resolve(e));
         socketConductor.emit('viaje:aceptar', { id_viaje: viajeWSId, id_vehiculo: vehiculo2Id });
-        setTimeout(() => resolve(null), 3000);
+        setTimeout(() => resolve(null), 15000);
       });
       check(
         'Aceptar con vehiculo de otro da error',

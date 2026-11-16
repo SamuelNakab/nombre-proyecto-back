@@ -1219,11 +1219,17 @@ async function casoCancelarEnCurso(ctx) {
   const hA = await filasHistorial(a);
   const cancA = hA.find((x) => x.estado === 'CANCELADO').fecha;
   const finA = oa.salida_real.getTime() + dbA.manejo_real_horas * HORA;
+  // El fin medido es el `ahora` de ANTES de la tx del cancelar y la fila CANCELADO
+  // del historial se inserta DESPUES del commit: los dos caen en la ventana
+  // [envio, respuesta] del pedido, con el fin primero. Antes se exigia <= 1000 ms
+  // entre los dos: con la base en us-east-1 (~200 ms por query desde Argentina)
+  // la tx sola ya pasa del segundo.
+  const deltaHist = cancA.getTime() - finA;
   paso(
     'CASO 20a: cancelado manejando → peon del origen + manejo parcial hasta la cancelacion',
     cerca(dbA.peon_real_horas, oa.peon_real_horas) && da.llegada_real === null && da.manejo_real_horas === null &&
-      finA >= desdeA && finA <= hastaA && Math.abs(finA - cancA.getTime()) <= 1000 && dbA.manejo_real_horas * 3600 >= 1.5,
-    `peon=${segs(dbA.peon_real_horas)} manejo=${segs(dbA.manejo_real_horas)} (fin dentro de la ventana del cancelar: ${finA >= desdeA && finA <= hastaA})`
+      finA >= desdeA && finA <= cancA.getTime() && cancA.getTime() <= hastaA && dbA.manejo_real_horas * 3600 >= 1.5,
+    `peon=${segs(dbA.peon_real_horas)} manejo=${segs(dbA.manejo_real_horas)} (fin dentro de la ventana del cancelar: ${finA >= desdeA && finA <= hastaA}) delta_historial=${Math.round(deltaHist)}ms ventana=${hastaA - desdeA}ms`
   );
   const detA = await detallePyme(P1, A, a);
   ejemplo('detalle_pyme_cancelado_en_curso', detA);
@@ -1422,11 +1428,20 @@ async function casosConcurrencia(ctx) {
       const vinculo = await prisma.vinculoChofer.count({ where: { id_organizacion: A, id_conductor: K6.id_conductor, activo: true } });
       // O gano la desvinculacion (el viaje CANCELADO, nunca en curso, iniciar 409)
       // o gano iniciar (CARGANDO, desvincular 409 en_curso, vinculo intacto).
-      const ganoDesvincular = des.status === 200 && ini.status === 409 && db.estado === 'CANCELADO' &&
+      // Si desvincular commitea ANTES de la lectura previa de iniciar es el caso
+      // SECUENCIAL: iniciar ve CANCELADO -> 400 (contrato: secuencial 400, carrera
+      // 409; mismo criterio que historial-estados 3c y concurrencia-jerarquia A2).
+      // Con la base en us-east-1 (~200 ms por query desde Argentina) pasa seguido.
+      const iniciarPerdio = ini.status === 409 ||
+        (ini.status === 400 && ini.data?.error === 'No se puede iniciar un viaje en estado CANCELADO');
+      const ganoDesvincular = des.status === 200 && iniciarPerdio && db.estado === 'CANCELADO' &&
         db.causa_cancelacion === 'DESVINCULACION' && fila(h, 'CARGANDO') === 0 && vinculo === 0;
       const ganoIniciar = ini.status === 200 && des.status === 409 && des.data.en_curso === id && db.estado === 'CARGANDO' && vinculo === 1;
       ok &&= ganoDesvincular || ganoIniciar;
-      det.push(`r${r + 1}:${ini.status}/${des.status}/${db.estado}`);
+      det.push(
+        `r${r + 1}:${ini.status}/${des.status}/${db.estado}` +
+          (ganoIniciar ? '(gano iniciar)' : ganoDesvincular ? (ini.status === 400 ? '(secuencial)' : '(carrera)') : '(✗)')
+      );
       if (ganoIniciar) {
         // Dejar al chofer sin viaje en curso y desvinculado para la ronda siguiente.
         await okOFalla(cancelarPyme(P1, A, id), 'cancelar');

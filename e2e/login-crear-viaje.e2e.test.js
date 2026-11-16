@@ -11,7 +11,9 @@
 // 20-10-2026).
 //
 // El viaje se CANCELA al final (y en afterAll si un assert fallo en el medio):
-// staging comparte la DB con produccion y no puede quedar un viaje vivo.
+// la base de staging la usan tambien el front y el simulador y no puede quedar un
+// viaje vivo colgado del chofer E2E (hasta el 15-11-2026 era ademas la base de
+// produccion).
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 const API_URL = process.env.TEST_API_URL;

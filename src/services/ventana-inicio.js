@@ -11,9 +11,10 @@
 // VENTANA_INICIO_MINUTOS (la vieja) ya NO la lee nadie: el iniciar LEGACY usa
 // tambien VENTANA_INICIO_ANTES_MINUTOS (sin limite superior).
 //
-// OJO: mientras la DB de Neon este compartida entre staging y produccion, las
-// dos variables tienen que valer LO MISMO en los dos environments: los dos
-// procesos vencen viajes de la misma base.
+// RECOMENDADO: que las dos variables valgan lo mismo en staging y production, para
+// que lo que se prueba en staging valga para production. Hasta el 15-11-2026 era
+// OBLIGATORIO: la base era compartida y los dos procesos vencian viajes de la
+// misma base.
 
 export const VENTANA_ANTES_DEFAULT = 60;
 export const VENTANA_DESPUES_DEFAULT = 90;

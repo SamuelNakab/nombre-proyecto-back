@@ -534,7 +534,8 @@ try {
   console.error(bad("\nCortado:"), e.message);
   if (fallos > 0) console.log(bad(`${fallos} chequeo(s) fallaron antes del corte.`));
 } finally {
-  // La base de staging es la de production: no puede quedar un viaje vivo.
+  // La base de staging la usan tambien el front, el e2e y las suites: no puede
+  // quedar un viaje vivo (hasta el 15-11-2026 era ademas la de production).
   await cancelarVivos().catch((e) => console.error(bad("No se pudieron cancelar los viajes vivos:"), e.message));
   estado.sockets.forEach((s) => s.close());
 }

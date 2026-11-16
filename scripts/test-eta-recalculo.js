@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { io } from 'socket.io-client';
 import redis from '../src/config/redis.js';
 import prisma from '../src/config/prisma.js';
-import { getToken } from './_firebase-auth.js';
+import { getToken, exigirAdminTest } from './_firebase-auth.js';
 import { crearRegistro, terminar } from './_limpieza.js';
 
 // Cuentas FIJAS del seed: al final se borra SOLO lo que esta corrida creo,
@@ -75,6 +75,9 @@ async function cleanup(sCond, sCli) {
 // ── Main ──────────────────────────────────────────────────────────────────────
 
 async function main() {
+  // Sin TEST_ADMIN_PASSWORD la suite no arranca (el cierre del final usa el
+  // cancelar del admin): lo dice y sale con 1 sin haber creado nada.
+  const adminCred = exigirAdminTest();
   console.log('\n╔══════════════════════════════════════════════════════╗');
   console.log('║      TEST ETA EN VIVO + RECALCULO DE RUTA — FLETER    ║');
   console.log('╚══════════════════════════════════════════════════════╝\n');
@@ -254,6 +257,15 @@ async function main() {
   check('Cooldown activo: NO llego otro ruta:recalculada',
     rutaEvents.length === recalcAntesCooldown,
     `recalculos extra: ${rutaEvents.length - recalcAntesCooldown}`);
+
+  // Cerrar el viaje POR EL SERVER (cancelar del admin -> limpiarViajeActivo):
+  // detiene el emisor de ETA y, si un calculo estaba en vuelo, su guard borra
+  // gps:{id}:eta. Borrarlo solo desde la limpieza dejaba el emisor vivo y un
+  // tick en vuelo reescribia la key despues (huerfana 24 h; aparecio el
+  // 15-11-2026, con la base en us-east-1 y el calculo mas lento desde Argentina).
+  const adminToken = await getToken(adminCred.email, adminCred.password);
+  const rCierre = await api('POST', `/api/admin/viajes/${id_viaje}/cancelar`, { motivo: 'test-eta: cierre' }, adminToken);
+  check('Cierre por el server (cancelar del admin) -> 200', rCierre.status === 200, `status=${rCierre.status}`);
 
   // ── RESUMEN ─────────────────────────────────────────────────────────────────
   await cleanup(sConductor, sCliente);

@@ -85,9 +85,11 @@ export async function obtenerAcceso(id_organizacion, id_usuario) {
 
 // ─── Dueño huerfano ──────────────────────────────────────────────────────────
 //
-// id_dueno null o con la membresia inactiva: lo puede dejar el codigo VIEJO de
+// id_dueno null o con la membresia inactiva: lo dejaba el codigo VIEJO de
 // production (crea PyMEs sin id_dueno; deja irse / eliminar a un RESPONSABLE si
-// hay otro) mientras la DB este compartida. Se resuelve PEREZOSO la primera vez
+// hay otro) mientras la base era compartida (hasta el 15-11-2026), y lo pueden
+// traer las filas anteriores al backfill (copiadas a las dos bases) o el codigo
+// viejo que sigue atendiendo durante un deploy. Se resuelve PEREZOSO la primera vez
 // que se necesita, con la PyME bloqueada: el RESPONSABLE activo mas antiguo; si
 // no hay, el miembro activo mas antiguo. Dos pedidos a la vez: el segundo espera
 // el lock, re-lee, ve un dueño valido y no hace nada (una sola fila de historial).

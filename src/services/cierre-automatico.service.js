@@ -169,10 +169,10 @@ export async function ponerAlDia(io, where) {
 // pierde: esto cierra los viajes cuyo momento paso mientras el proceso estaba
 // caido (secuencial, como los otros barridos) y le arma los timers al resto.
 //
-// ESCRIBE en la DB compartida con produccion: lleva kill-switch
-// (CIERRE_BARRIDO_ARRANQUE=0, solo tests; ver app.js). `id_organizacion`
-// (CIERRE_BARRIDO_ID_ORGANIZACION, solo tests) lo limita a una PyME para que el
-// test del barrido no cierre viajes reales.
+// ESCRIBE en la base de su entorno (un server efimero local: la de staging):
+// lleva kill-switch (CIERRE_BARRIDO_ARRANQUE=0, solo tests; ver app.js).
+// `id_organizacion` (CIERRE_BARRIDO_ID_ORGANIZACION, solo tests) lo limita a una
+// PyME para que el test del barrido no cierre los viajes de staging de los demas.
 export async function barridoInicialCierres(io, { id_organizacion = null } = {}) {
   const viajes = await prisma.viaje.findMany({
     where: {

@@ -1,9 +1,10 @@
 // Dueño y permisos de una PyME — funciones PURAS (sin DB).
 //
 // Reemplaza a los roles RESPONSABLE / MIEMBRO para AUTORIZAR. La columna
-// miembros_organizacion.rol sigue existiendo solo para que el codigo viejo de
-// production (DB compartida) vea algo coherente: dueño = RESPONSABLE, el resto
-// = MIEMBRO (rolDerivado).
+// miembros_organizacion.rol sigue existiendo solo para que el codigo viejo (el que
+// sigue atendiendo durante un deploy, o un rollback; hasta el 15-11-2026 tambien
+// production con la base compartida) vea algo coherente: dueño = RESPONSABLE, el
+// resto = MIEMBRO (rolDerivado).
 //
 // Regla de oro: DENEGADO POR DEFECTO. Un permiso que no esta en la lista, un
 // NULL de la base o un valor desconocido NO dan nada (normalizarPermisos).

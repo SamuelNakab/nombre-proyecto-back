@@ -899,6 +899,10 @@ Devuelve todos los viajes del cliente autenticado, del más reciente al más ant
 
 **Rol requerido:** `CLIENTE`
 
+**Datos del conductor (desde el 21-11-2026):** `conductor` es una lista blanca:
+`{ id_conductor, id_usuario, calificacion_promedio, usuario: { id_usuario, nombre, apellido,
+telefono } }`. Ya no llegan el email, el DNI, el `firebase_uid` ni la licencia del conductor.
+
 **Respuesta exitosa — 200:**
 ```json
 [
@@ -1028,6 +1032,11 @@ ni a `remito`: un viaje sin conductor no tiene ni costo acumulado ni remito.
 
 **Rol requerido:** Autenticado (`CLIENTE`, `CONDUCTOR` o `GERENTE`). No hay filtro de
 rol a nivel de ruta: la validación real es la tabla de arriba.
+
+**Datos de la otra parte (desde el 21-11-2026):** `cliente` y `conductor` son listas blancas:
+`cliente = { id_cliente, id_usuario, nombre_empresa, usuario: { id_usuario, nombre, apellido,
+telefono } }` y `conductor = { id_conductor, id_usuario, calificacion_promedio, usuario: { ... } }`.
+Antes iban el `Usuario` completo (email, DNI, `firebase_uid`) y la fila del conductor (licencia).
 
 **Respuesta exitosa — 200:**
 ```json
@@ -2735,6 +2744,14 @@ variables `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NOMBRE`, `ADMIN_APELLIDO`,
 **Autenticación:** todos los endpoints requieren `Authorization: Bearer <token>` de un
 usuario con rol `ADMIN`. Sin token → `401`; con token de un rol distinto de ADMIN →
 `403`.
+
+Desde el 21-11-2026:
+- **Revocación inmediata:** el token se verifica contra Firebase con `checkRevoked`. Un
+  admin deshabilitado en Firebase, o con la sesión revocada, recibe `401 { "error": "Token
+  invalido o expirado" }` en el acto (antes seguía entrando hasta que vencía el token, hasta 1 h).
+- **Lista de admins permitidos (`ADMIN_PERMITIDOS`):** si la variable tiene valor (emails o
+  `id_usuario` separados por comas), solo esos ADMIN entran; el resto recibe el mismo
+  `403 { "error": "Acceso denegado" }`. Sin la variable, cualquier ADMIN (local y tests).
 
 **Nota:** `POST /api/admin/viajes/:id/cancelar` es la **única** cancelación que puede
 interrumpir un viaje en marcha (`EN_CAMINO_A_ORIGEN`, `CARGANDO`, `EN_RUTA`,

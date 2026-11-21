@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import * as routes from './routes.js';
-import * as legacy from './legacy.js';
 import { ErrorMaps } from './comun.js';
 import { calcularTramo, calcularEta, calcularRuta, calcularPeajes, estadisticasMaps } from './index.js';
 
@@ -120,35 +119,6 @@ describe('routes.js — respuestas', () => {
   });
 });
 
-describe('legacy.js (rollback)', () => {
-  it('usa duration_in_traffic y departure_time en epoch', () => {
-    const salida = new Date(AHORA.getTime() + 3600_000);
-    const p = legacy.pedidoTramo({ origen: A, destino: B, salida, ahora: AHORA, apiKey: 'K' });
-    expect(new URL(p.url).searchParams.get('departure_time')).toBe(String(Math.floor(salida / 1000)));
-    const r = legacy.leerTramo({
-      status: 'OK',
-      routes: [
-        {
-          legs: [{ duration: { value: 500 }, duration_in_traffic: { value: 720 }, distance: { value: 3000 } }],
-          overview_polyline: { points: ENCODED },
-        },
-      ],
-    });
-    expect(r.manejo_horas).toBeCloseTo(720 / 3600, 10);
-    expect(r.manejo_sin_transito_horas).toBeCloseTo(500 / 3600, 10);
-    expect(r.distancia_km).toBe(3);
-  });
-
-  it('ZERO_RESULTS -> 400; REQUEST_DENIED -> 503', () => {
-    expect(() => legacy.leerTramo({ status: 'ZERO_RESULTS' })).toThrow(
-      expect.objectContaining({ tipo: 'SIN_RUTA', status: 400 })
-    );
-    expect(() => legacy.leerTramo({ status: 'REQUEST_DENIED', error_message: 'x' })).toThrow(
-      expect.objectContaining({ tipo: 'NO_DISPONIBLE', status: 503 })
-    );
-  });
-});
-
 // La capa entera, con fetch falso: el mapeo de errores de punta a punta.
 describe('index.js — errores de la capa', () => {
   const keyOriginal = process.env.GOOGLE_MAPS_API_KEY;
@@ -224,14 +194,15 @@ describe('index.js — errores de la capa', () => {
     expect(console.log.mock.calls.flat().join(' ')).toMatch(/\[maps\] routes peajes 200 /);
   });
 
-  it('peajes con MAPS_PROVIDER=legacy: tira sin llamar a Google', async () => {
+  it('MAPS_PROVIDER=legacy ya no existe: se usa routes (legacy.js se borro)', async () => {
     const original = process.env.MAPS_PROVIDER;
     process.env.MAPS_PROVIDER = 'legacy';
-    const fetchFalso = vi.fn();
-    vi.stubGlobal('fetch', fetchFalso);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('fetch', vi.fn(async () => respuesta(200, { routes: [{ legs: [{}] }] })));
     try {
-      expect(() => calcularPeajes({ puntos: [A, B], salida: AHORA })).toThrow(ErrorMaps);
-      expect(fetchFalso).not.toHaveBeenCalled();
+      const r = await calcularPeajes({ puntos: [A, B], salida: AHORA, ahora: AHORA });
+      expect(r.ida).toBe(0);
+      expect(fetch.mock.calls[0][0]).toMatch(/routes\.googleapis\.com/);
     } finally {
       if (original === undefined) delete process.env.MAPS_PROVIDER;
       else process.env.MAPS_PROVIDER = original;

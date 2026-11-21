@@ -11,7 +11,7 @@
 // a Sentry (a lo sumo uno por minuto: con la cuota agotada cada estimado fallaria).
 //
 // Orden: kill switch (PEAJES_GOOGLE_HABILITADO) -> proveedor (con
-// MAPS_PROVIDER=legacy no se calcula) -> cache en Redis -> Google.
+// proveedorMaps; desde el 21-11-2026 siempre routes) -> cache en Redis -> Google.
 //
 // CACHE: el resultado CRUDO de Google ({ ida, incompleto, tramos }), no el
 // precio. Clave = coordenadas de las paradas en orden (5 decimales) + fecha y

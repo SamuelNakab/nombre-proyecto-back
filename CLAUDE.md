@@ -92,6 +92,11 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   Postgres 18, y BASES SEPARADAS por entorno (branch staging y branch main).
   Latencia de la API dividida por 3 a 12 (scripts/medir-latencia.js). Ver
   "Infraestructura y bases por entorno".
+- SEGURIDAD ANTES DEL PILOTO (21-11-2026): datos personales de la contraparte
+  en GET /api/viajes/:id y mis-viajes por LISTA BLANCA (vista-contraparte.js),
+  admin con checkRevoked y ADMIN_PERMITIDOS, maps/legacy.js (Directions) borrado,
+  dependencia `docker` (sin uso) fuera y npm audit de 57 a 11 (las 11 piden
+  majors: prisma 7 y firebase-admin 14). Ver "Seguridad antes del piloto".
 - PRECIO V3 (21-11-2026): los viajes NUEVOS salen con version_precio 3
   (bandera + km con regreso + minutos, minimo por servicio, sin bloque de horas
   ni cobro fijo por parada); la v2 sigue para los viajes creados con ella y como
@@ -759,7 +764,7 @@ Cada parada tiene LLEGADA y SALIDA reales:
 ### PENDIENTES (Paso 4 o despues)
 - HECHO en la Tarea 5: si el chofer no toca "Salir" en la ULTIMA parada, la PyME
   puede finalizar y el viaje se cierra solo a fin del dia.
-- Borrar maps/legacy.js cuando Routes lleve 1 a 2 semanas estable.
+- HECHO (21-11-2026): maps/legacy.js borrado.
 - Tarifario con peon y manejo por separado (las columnas ya estan).
 - Front mobile: boton Salir en cada parada (ver API.md "Cambio de contrato para
   mobile").
@@ -1369,6 +1374,65 @@ igual. test-seguridad verifica que 5 GET /health no generan ni una prisma:query.
 - La cache de auth del handshake podria servir tambien para verificarToken de
   HTTP (hoy cada request hace verifyIdToken + 1 query).
 
+## Seguridad antes del piloto (21-11-2026)
+
+Sin cambios de schema.
+
+### Datos personales de la contraparte (viajes LEGACY)
+- GET /api/viajes/:id legacy y GET /api/viajes/mis-viajes incluian `usuario: true`
+  y la fila Conductor completa: el cliente recibia email, DNI, firebase_uid y
+  licencia del conductor (y el conductor los del cliente; el gerente, los dos).
+- Ahora CLIENTE_CONTRAPARTE / CONDUCTOR_CONTRAPARTE (src/services/vista-contraparte.js):
+  select EXPLICITO con id, id_usuario, nombre_empresa / calificacion_promedio y
+  usuario { id_usuario, nombre, apellido, telefono }. Un campo nuevo en Usuario no
+  se filtra solo. vista-contraparte.test.js verifica que no se pida ningun campo
+  sensible y que el controller ya no tenga `include: { usuario: true }`.
+- mis-viajes-conductor ya tenia select explicito; el admin sigue viendo todo (es
+  admin); remito.service trae el usuario solo para armar el PDF (no imprime email,
+  DNI ni licencia).
+
+### Admin
+- /api/admin usa verificarTokenRevocable (verifyIdToken(token, true)): un admin
+  deshabilitado en Firebase o con la sesion revocada queda afuera en el acto (401
+  de siempre). Si Firebase no responde (error sin codigo auth/*) tira al manejador
+  global (5xx), no un 401. Una llamada mas a Firebase por pedido, solo en admin.
+- ADMIN_PERMITIDOS (emails o id_usuario, por comas, se lee en cada pedido): con
+  valor, solo esos ADMIN; el resto, el mismo 403 "Acceso denegado" de requireRol.
+  Sin valor, cualquier ADMIN (local, tests y CI no la usan).
+- Tests: src/middlewares/auth.middleware.test.js (firebase y prisma mockeados).
+- Para sacar a admin-test de production (Firebase es compartido: NO borrar la
+  cuenta, la usan las suites contra staging): crear el admin real con
+  scripts/crear-admin.js contra la base de production y cargar ADMIN_PERMITIDOS en
+  Railway production con ese email. MFA queda para cuando este la cuenta de Google.
+
+### Google: Directions fuera
+- maps/legacy.js y MAPS_PROVIDER=legacy borrados (Routes estable en production
+  desde el Paso 3). proveedorMaps() devuelve siempre 'routes' y avisa una vez si
+  MAPS_PROVIDER vale otra cosa. La Directions API ya se puede deshabilitar en
+  Google Cloud.
+
+### Dependencias (npm audit)
+- `docker` (paquete de documentacion SIN USO, con ejs / request / lodash
+  vulnerables) fuera de dependencies: 57 -> 32.
+- Fixes dentro de los rangos (npm 11 `audit fix`: el de npm 10.9 se cae con
+  "Cannot read properties of null (reading 'edgesOut')" por los peers de
+  vitest): proxy-addr 2.0.8 (el critico: spoofing de IP con trust proxy, que
+  usa el rate limit), body-parser 2.4.0, engine.io 6.6.12, socket.io-parser
+  4.2.7, zod 4.6.7, qs, grpc, protobufjs, fast-xml-parser, vitest, eslint: 32 -> 11.
+  El lock resultante pasa `npm ci` con npm 10 (el del CI).
+- Quedan 11 (7 moderadas, 4 altas, 0 criticas), todas con fix solo por MAJOR:
+  prisma 7 (las altas: effect / deepmerge-ts de @prisma/config, tooling del CLI,
+  no del request) y firebase-admin 14 (uuid / gaxios / teeny-request de
+  google-cloud). Migrarlos es una tarea propia.
+- `redis` y `pg` estan en dependencies sin uso (el codigo usa ioredis y Prisma);
+  sin vulnerabilidades, se pueden sacar en otra limpieza.
+
+### PENDIENTES
+- Cargar CORS_ORIGINS en Railway (faltan los dominios de web; probar antes mobile
+  en staging).
+- Admin real + ADMIN_PERMITIDOS en production (ver arriba). MFA con Google.
+- prisma 7 y firebase-admin 14.
+
 ## Precio v2
 
 El precio de los viajes INTERNOS pasa a la v2 (calibrada con 52 presupuestos
@@ -1598,7 +1662,7 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js CASO 18 y unitarios):
   cierre desde ahora: sin desglose ni TOTAL (comprobante de entrega; el chofer
   recibe el mismo PDF). Los PDFs ya generados no se tocan. Legacy igual.
 
-### Auditoria de datos personales (sin cambiar, fuera del chofer interno)
+### Auditoria de datos personales (RESUELTO el 21-11-2026: ver "Seguridad antes del piloto")
 - GET /api/viajes/:id legacy (viajes.controller, include cliente.usuario /
   conductor.usuario sin select): el cliente dueño recibe el Usuario COMPLETO del
   conductor (email, dni, firebase_uid, telefono) y el conductor el del cliente;
@@ -1642,7 +1706,7 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js):
   (sin problema). Achicar la ventana develop -> main. RESUELTO por la separacion
   de bases (15-11-2026): ya no hay codigo viejo de otro entorno sobre la misma base.
 - Usar metodo_cobro / parametros_cobro del vinculo (sigue pendiente del Paso 1).
-- Los datos personales de la auditoria (legacy).
+- HECHO (21-11-2026): los datos personales de la auditoria (legacy).
 - Hacer atomico el acumulado GPS (Lua) si los pings se vuelven mas frecuentes.
 
 ## Precio v3

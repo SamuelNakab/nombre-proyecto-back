@@ -12,6 +12,7 @@
 //   peajes) sale del SNAPSHOT del estimado.
 import { contarParadasPorZona } from './zona.service.js';
 import { aPesos } from './precio-v2.js';
+import { kmRegreso, pisosEscalera, VERSION_V3 } from './precio-v3.js';
 
 export const SERVICIO_DEFAULT = 'LIVIANO';
 export const ACCESO_DEFAULT = 'PLANTA_BAJA';
@@ -124,11 +125,14 @@ export function declaradosDe(fuente) {
 //   declarados: { tipo_servicio, ayudantes, factura_a, peajes_estimados }
 //   facturaAOrganizacion: Organizacion.factura_a_por_defecto (o null)
 //   peajesGoogle: { ida, incompleto, error } de obtenerPeajesGoogle, o null
+//   version: 2 (default) o 3. La v3 suma km_regreso (kmRegreso) y
+//   pisos_escalera (pisosEscalera); el medido y el vivo los toman del snapshot.
 // Devuelve { entradas (las de la formula), snapshot (version, parametros,
 // entradas y declarados: lo que se guarda en Viaje.precio_parametros) }.
 export function entradasEstimado(
   { paradas, manejo_horas, distancia_km, declarados, facturaAOrganizacion, peajesGoogle = null },
-  p
+  p,
+  version = 2
 ) {
   const servicio = servicioEfectivo(declarados.tipo_servicio);
   const cantidad = paradas.length;
@@ -147,10 +151,14 @@ export function entradasEstimado(
     fuente_factura_a: factura.fuente,
     ...entradasPeajes(declarados.peajes_estimados, peajesGoogle, servicio, p),
   };
+  if (version === VERSION_V3) {
+    entradas.km_regreso = kmRegreso(paradas, distancia_km, p.PRECIO_V3_FACTOR_RUTA);
+    entradas.pisos_escalera = pisosEscalera(paradas, accesoEfectivo);
+  }
   return {
     entradas,
     snapshot: {
-      version: 2,
+      version,
       parametros: { ...p },
       entradas,
       declarados: {

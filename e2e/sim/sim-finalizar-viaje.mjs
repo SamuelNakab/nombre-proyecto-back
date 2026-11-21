@@ -56,6 +56,9 @@ const bold = (s) => `\x1b[1m${s}\x1b[0m`;
 
 let fallos = 0;
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+// Versiones del precio de un viaje interno: 3 desde el 21-11-2026 (2 si staging
+// tiene PRECIO_VERSION_ACTIVA=2). El desglose tiene que ser de la misma version.
+const VERSIONES_PRECIO = [2, 3];
 
 /** Lee la primera de `claves` que tenga valor en un .env relativo a este script. */
 function leerEnv(relativo, claves) {
@@ -296,9 +299,9 @@ async function recorrido() {
   // Precio v2: el body de siempre (sin datos de la Parte B) crea un viaje v2 con
   // los defaults, precio en pesos enteros multiplo de 1000 y rango.
   check(
-    "precio v2: version_precio 2, precio_estimado multiplo de 1000 con rango, desglose_estimado v2",
-    viaje.version_precio === 2 && Number.isInteger(viaje.precio_estimado) && viaje.precio_estimado % 1000 === 0 &&
-      viaje.precio_estimado_min < viaje.precio_estimado && viaje.precio_estimado_max > viaje.precio_estimado && viaje.desglose_estimado?.version === 2,
+    "precio: version_precio 3 (o 2 con PRECIO_VERSION_ACTIVA=2), precio_estimado multiplo de 1000 con rango, desglose_estimado de la misma version",
+    VERSIONES_PRECIO.includes(viaje.version_precio) && Number.isInteger(viaje.precio_estimado) && viaje.precio_estimado % 1000 === 0 &&
+      viaje.precio_estimado_min < viaje.precio_estimado && viaje.precio_estimado_max > viaje.precio_estimado && viaje.desglose_estimado?.version === viaje.version_precio,
     JSON.stringify({ v: viaje.version_precio, total: viaje.precio_estimado, min: viaje.precio_estimado_min, max: viaje.precio_estimado_max }),
   );
   // Peajes de Google (aditivo): desglose_estimado.peajes sigue siendo el entero
@@ -454,8 +457,8 @@ async function recorrido() {
   const det = r.data ?? {};
   check("detalle de la PyME → FINALIZADO, cerrado por el CHOFER, completo", det.estado === "FINALIZADO" && det.cierre?.cerrado_por === "CHOFER" && det.cierre?.incompleto === false, JSON.stringify(det.cierre));
   check(
-    "la PyME ve el precio medido v2 (precio_real = precio_medido, entero) y precio_pagado_pendiente true",
-    det.version_precio === 2 && Number.isInteger(det.precio_real) && det.precio_real === det.precio_medido && det.precio_medido_desglose?.version === 2 && det.precio_pagado === null && det.precio_pagado_pendiente === true,
+    "la PyME ve el precio medido (precio_real = precio_medido, entero) y precio_pagado_pendiente true",
+    VERSIONES_PRECIO.includes(det.version_precio) && Number.isInteger(det.precio_real) && det.precio_real === det.precio_medido && det.precio_medido_desglose?.version === det.version_precio && det.precio_pagado === null && det.precio_pagado_pendiente === true,
     JSON.stringify({ version: det.version_precio, precio_real: det.precio_real, precio_medido: det.precio_medido, pendiente: det.precio_pagado_pendiente }),
   );
   r = await api(tChofer, "GET", `/api/choferes/viajes/${id}`);
@@ -489,8 +492,8 @@ async function recorrido() {
   const f = finalizados[0]?.data ?? {};
   check("viaje:finalizado trae estimado, real y paradas", f.estimado && f.real && f.paradas);
   check(
-    "viaje:finalizado a la PyME trae precio_real, desglose v2, version_precio 2 y precio_pagado_pendiente true",
-    typeof f.precio_real === "number" && f.desglose?.version === 2 && f.version_precio === 2 && f.precio_pagado_pendiente === true,
+    "viaje:finalizado a la PyME trae precio_real, desglose y version_precio de la misma version (3, o 2) y precio_pagado_pendiente true",
+    typeof f.precio_real === "number" && VERSIONES_PRECIO.includes(f.version_precio) && f.desglose?.version === f.version_precio && f.precio_pagado_pendiente === true,
     JSON.stringify({ precio_real: f.precio_real, version: f.version_precio, desglose: f.desglose?.version }),
   );
   check(

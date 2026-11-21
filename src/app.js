@@ -63,7 +63,9 @@ app.use(cors(corsConfig.express));
 // chequea en la respuesta de crear).
 // 'permisos-pyme': dueño unico + permisos por miembro (el simulador chequea el
 // 409 de desvincular con un viaje en curso).
-const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme'];
+// 'precio-v3': precio v3 de los viajes nuevos (el simulador chequea
+// version_precio 3 en la respuesta de crear).
+const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3'];
 
 // /health NO toca la base (UptimeRobot lo consulta cada 5 minutos y Neon tiene que
 // poder dormirse) y queda FUERA del rate limit. `version` = commit corto del deploy

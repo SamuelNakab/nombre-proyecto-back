@@ -40,7 +40,7 @@ import {
   filaHistorial,
   registrarHistorialPrecio,
   serializarEstimacionPrecio,
-  esV2,
+  versionActiva,
   SELECT_PARADAS_PRECIO,
 } from './precio.service.js';
 import { declaradosDe, CAMPOS_DECLARADOS } from './precio-entradas.js';
@@ -1386,7 +1386,7 @@ export async function editarViaje({ io, id_organizacion, id_usuario, id_viaje, d
   exigirDatosPrecio({ ...declarados, paradas });
 
   // Se recalcula el precio si cambian las paradas, la fecha o cualquier dato de
-  // la Parte B, y siempre si el viaje es v1 (este codigo lo deja en v2). Google
+  // la Parte B, y siempre si el viaje es de otra version (lo deja en la activa). Google
   // solo si cambian paradas o fecha (la fecha define el trafico de cada tramo)
   // o si el viaje no tiene estimados guardados; si no, el precio sale de los
   // estimados de la fila. Todo ANTES de la tx: si Google falla, ErrorMaps y no
@@ -1398,7 +1398,9 @@ export async function editarViaje({ io, id_organizacion, id_usuario, id_viaje, d
   const cambiaRecorrido = Boolean(datos.paradas || datos.fecha_programada);
   const necesitaGoogle =
     cambiaRecorrido || viaje.manejo_estimado_horas == null || viaje.distancia_estimada_km == null;
-  const recalcular = necesitaGoogle || cambiaDeclarado || !esV2(viaje);
+  // Un viaje de OTRA version (v1, o v2 con la v3 activa) se recalcula siempre:
+  // editar lo deja en la version activa.
+  const recalcular = necesitaGoogle || cambiaDeclarado || viaje.version_precio !== versionActiva();
   let costo = {};
   let recorrido = null;
   let precio = null;

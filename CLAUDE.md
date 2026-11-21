@@ -92,6 +92,10 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   Postgres 18, y BASES SEPARADAS por entorno (branch staging y branch main).
   Latencia de la API dividida por 3 a 12 (scripts/medir-latencia.js). Ver
   "Infraestructura y bases por entorno".
+- PRECIO V3 (21-11-2026): los viajes NUEVOS salen con version_precio 3
+  (bandera + km con regreso + minutos, minimo por servicio, sin bloque de horas
+  ni cobro fijo por parada); la v2 sigue para los viajes creados con ella y como
+  rollback (PRECIO_VERSION_ACTIVA=2). Sin cambios de schema. Ver "Precio v3".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -1640,6 +1644,81 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js):
 - Usar metodo_cobro / parametros_cobro del vinculo (sigue pendiente del Paso 1).
 - Los datos personales de la auditoria (legacy).
 - Hacer atomico el acumulado GPS (Lua) si los pings se vuelven mas frecuentes.
+
+## Precio v3
+
+Los viajes NUEVOS (crear, serie, editar, estimar-precio) se estiman con la v3;
+la v2 queda para los viajes creados con ella (se cierran con SU version) y como
+rollback por variable. Sin cambios de schema (version_precio ya era Int).
+
+Archivos: precio-v3.js (PURA: formula, kmRegreso, pisosEscalera,
+minutosCobrables), config/precio.js (PRECIO_VERSION_ACTIVA, tipo 'version' = 2 o
+3, y las PRECIO_V3_*), precio-entradas.js (entradasEstimado(..., version): con 3
+suma km_regreso y pisos_escalera a las entradas y al snapshot), precio.service.js
+(versionActiva, calcularPorVersion, esV2 = "precio por snapshot" v2 o v3).
+Tests: precio-v3.test.js, precio.service.test.js (prisma mockeado),
+config/precio.test.js.
+
+### Por que (diagnostico del 21-11-2026)
+La v2 daba cientos de miles en viajes simples:
+1. Cada parada se cobraba TRES veces: 15 min en las horas + PRECIO_PARADA_EXTRA
+   ($25.000, calibrado con 4 fleteros que cobraban de $0 a $50.000) + sus km.
+2. km_ida = suma de TODOS los tramos a PRECIO_KM_IDA ($4.500, que ya incluye la
+   vuelta vacia = $2.250 por km recorrido): un recorrido con paradas pagaba la
+   vuelta de todo el recorrido, y un A -> B -> A la pagaba dos veces.
+3. El bloque minimo de 2 h: ningun viaje bajaba de $84.000 ($102.000 con
+   factura A, $133.000 en el tope del rango) aunque fueran 6 km.
+4. max(tiempo, distancia) saltaba a los 18,7 km, justo en la zona sin datos.
+Ejemplos v2 -> v3 (LIVIANO, sin IVA): Palermo -> Caballito 84.000 -> 47.000;
+San Cristobal 84.000 -> 60.000; reparto de 6 paradas (30 km) 240.000 -> 134.000;
+de 8 paradas (45 km) 353.000 -> 199.000; La Plata 298.000 -> 235.000; Moron y
+Tigre casi iguales (no hay datos de 14 a 49 km para cambiarlos).
+
+### Formula (precio-v3.js)
+  minutos_cobrables = ceil(horas * 60 / PRECIO_V3_FRACCION_MINUTOS) * fraccion
+  tiempo    = BANDERA_<S> + minutos_cobrables * MINUTO_<S>
+  distancia = (km_ida + km_regreso * REGRESO_PORCENTAJE %) * KM_<S>   (km_ida = recorridos)
+  base      = max(MINIMO_<S>, tiempo + distancia)
+  + ayudantes (no EQUIPO): ayudantes * max(AYUDANTE_MINIMO_HORAS, min/60) * PRECIO_HORA_AYUDANTE
+  + provincia (no CAMION): tiempo * PRECIO_RECARGO_PROVINCIA_PORCENTAJE %
+  + escalera: suma de pisos (paradas ESCALERA; null = 1) * ESCALERA_POR_PISO
+  + paradas_extra * PRECIO_V3_PARADA_EXTRA (default 0)
+  IVA, peajes, redondeo y rango: igual que la v2 (mismas variables).
+- Estructura de las apps (Uber / Cabify / Lalamove: max(minimo, bandera + km +
+  minutos)) y del tarifario real de una PyME (la vuelta = km reales del regreso;
+  la parada la paga el tiempo).
+- km_regreso del ESTIMADO, sin Google: 2 paradas = los km recorridos; 3+ = linea
+  recta de la ultima a la primera x PRECIO_V3_FACTOR_RUTA (1,3), con tope en los
+  recorridos. El MEDIDO y el VIVO lo toman del snapshot (entradasMedido spreadea
+  snapshot.entradas y pisa horas y km_ida con el reloj y el GPS, igual que en v2).
+- Desglose: las claves comunes de la v2 con el mismo nombre (km_ida = recorridos,
+  horas_facturables = minutos_cobrables / 60, regimen MINIMO | TARIFA, tiempo =
+  bandera + minutos) + las propias (ver API.md "Precio v3"). Sin tiempo_base.
+- Columnas de compatibilidad: tarifa_hora = MINUTO_<S> * 60, tarifa_km = KM_<S>.
+- Calibracion (LIVIANO): San Cristobal ~ $60.000 (mediana del utilitario chico del
+  relevamiento, $77.500, menos ~20 % por ser presupuestos a un cliente nuevo y no
+  precio recurrente B2B) y La Plata ~ $235.000. EQUIPO y CAMION con pocos datos:
+  ajustarlos con precios pagados reales. Todo por variable, sin tocar codigo.
+
+### Versiones
+- PRECIO_VERSION_ACTIVA (default 3; 2 = rollback; otra cosa -> 3 + warning):
+  version de lo que se ESTIMA. precioMedido / precioEnVivo / historial usan
+  SIEMPRE Viaje.version_precio con su snapshot (calcularPorVersion).
+- Editar recalcula si el viaje es de OTRA version que la activa (antes: si era
+  v1), asi un v2 editado pasa a v3.
+- Dataset admin: version_precio in [2, 3] y la columna version_precio.
+- /health suma la capacidad 'precio-v3' (el poll de e2e-staging la espera). El
+  simulador acepta version_precio 2 o 3 con el desglose de la MISMA version.
+- scripts/test-precio-v2.js corre su server con PRECIO_VERSION_ACTIVA=2: sigue
+  validando la v2 (y el rollback).
+
+### PENDIENTES
+- Ajustar los PRECIO_V3_* con precios pagados reales de las PyMEs del piloto
+  (precios_pagados_viaje / dataset admin) y con viajes de 14 a 49 km.
+- Categoria AUTO (paquetes chicos, precio tipo Cabify Envios): requiere un valor
+  nuevo en TipoServicio (expand / contract).
+- Avisar a web y mobile: version_precio 3 y el desglose v3 (regimen MINIMO /
+  TARIFA, claves nuevas, sin tiempo_base).
 
 ## Dueño y permisos
 

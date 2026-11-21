@@ -10,13 +10,15 @@ Si algo de acá no coincide con lo que hace el backend, la discrepancia se repor
 para que pase. **Regla del backend: cualquier cambio en el ciclo del viaje interno actualiza este archivo
 y `sim-finalizar-viaje.mjs` en el mismo PR.**
 
-### Precio v2 (viajes de PyME)
+### Precio v2 / v3 (viajes de PyME)
 
-1. **Precio v2.** Todo viaje creado o editado desde este cambio trae `version_precio: 2`,
-   `precio_estimado` en pesos enteros (múltiplo de $1.000, con IVA si hay factura A y con peajes),
-   `precio_estimado_min` / `precio_estimado_max` (rango) y `desglose_estimado` con la forma v2
-   (`version: 2`, `subtotal_sin_iva`, `iva`, `peajes`, `total`, `bajo`, `alto`, ...). Al cerrar:
-   `precio_real` = `precio_medido` (pesos enteros) y `precio_medido_desglose`.
+1. **Precio v3 (desde el 21-11-2026).** Todo viaje creado o editado trae `version_precio: 3` (o `2`
+   si el backend tiene `PRECIO_VERSION_ACTIVA=2`; un viaje creado antes conserva su versión y se cierra
+   con ella), `precio_estimado` en pesos enteros (múltiplo de $1.000, con IVA si hay factura A y con
+   peajes), `precio_estimado_min` / `precio_estimado_max` (rango) y `desglose_estimado` de la **misma
+   versión** (`version`, `subtotal_sin_iva`, `iva`, `peajes`, `total`, `bajo`, `alto`, ...; las claves
+   propias de cada versión en `API.md` → "Precio v3"). Al cerrar: `precio_real` = `precio_medido` (pesos
+   enteros) y `precio_medido_desglose`, de la versión del viaje.
 2. **Datos opcionales nuevos** al crear / editar (todo opcional, el body de siempre sigue andando):
    `tipo_servicio`, `ayudantes`, `factura_a`, `peajes_estimados` (total del viaje, ida y vuelta), carga, y
    por parada `acceso` / `pisos` / `operacion`. Ver `API.md` → "Precio v2".
@@ -25,7 +27,7 @@ y `sim-finalizar-viaje.mjs` en el mismo PR.**
    datos del creador; `viaje:finalizado` al chofer viene **sin `precio_real` ni `desglose`**;
    `viaje:asignado` / `viaje:editado` / `serie:asignada` al chofer, sin `precio_estimado`;
    `GET /api/viajes/:id/costo-acumulado` de un viaje de PyME → **403**.
-4. **A la PyME**: `viaje:finalizado` trae `precio_real`, `desglose` (v2), `version_precio` y
+4. **A la PyME**: `viaje:finalizado` trae `precio_real`, `desglose` (de la versión del viaje), `version_precio` y
    `precio_pagado_pendiente: true`; el detalle trae `precio_pagado` (`null` hasta que se carga) y
    `precio_pagado_pendiente`. `costo:actualizar` y el `viaje:finalizado` con precio van **solo** a la sala
    de la PyME.
@@ -348,7 +350,7 @@ prevista cae después, la prevista + `CIERRE_EXTENSION_MINUTOS`), completo o inc
 **`viaje:finalizado`** (PyME + chofer) suma `cerrado_por`, `incompleto`,
 `paradas_no_visitadas` (ids) y `fecha_corte_precio` a lo de siempre (`remito_url`, `estimado`, `real`,
 `paradas`). En el flujo normal: `cerrado_por: "CHOFER"`, `incompleto: false`, `paradas_no_visitadas: []`.
-Precio v2: a la **PyME** (solo su sala) con `precio_real`, `desglose` (v2), `version_precio` y
+Precio v2 / v3: a la **PyME** (solo su sala) con `precio_real`, `desglose` (de la versión del viaje), `version_precio` y
 `precio_pagado_pendiente: true`; al **chofer** sin `precio_real` ni `desglose`.
 
 ---
@@ -588,7 +590,7 @@ personal. Todos los payloads traen `id_viaje` e `id_organizacion`.
 | `viaje:iniciado`, `viaje:estado_cambiado`, `viaje:finalizado` | PyME (y `finalizado` también al chofer) | Iniciar, salir, confirmar parada, cierre. `estado_cambiado` trae `estado_anterior`, `estado_nuevo` e `id_parada` (la última salida no lo emite); `finalizado` trae `estimado`, `real`, `paradas`, `cerrado_por`, `incompleto`, `paradas_no_visitadas` y `fecha_corte_precio` (a la PyME además `precio_real`, `desglose`, `version_precio` y `precio_pagado_pendiente`; al chofer sin precio) |
 | `viaje:cancelado` | PyME + chofer | Cualquier cancelación. `causa`: `CHOFER` / `ORGANIZACION` / `ADMIN` / `DESVINCULACION` |
 | `viaje:vencido` | PyME + chofer | Pasó a `VENCIDO`. Trae `estado_anterior` |
-| `mapa:actualizar`, `costo:actualizar`, `eta:actualizar`, `alerta:desvio`, `alerta:parada`, `ruta:recalculada` | PyME | Tracking en vivo de sus viajes en curso. `costo:actualizar`: `precio_acumulado`, `version_precio` y el desglose (v2) |
+| `mapa:actualizar`, `costo:actualizar`, `eta:actualizar`, `alerta:desvio`, `alerta:parada`, `ruta:recalculada` | PyME | Tracking en vivo de sus viajes en curso. `costo:actualizar`: `precio_acumulado`, `version_precio` y el desglose (de la versión del viaje) |
 | `serie:asignada` (Paso 4) | PyME + chofer | Al crear una serie: **un** evento con todos sus viajes. Ver [Series](#websocket--serieasignada-y-seriecancelada). Al chofer sin precios (Precio v2) |
 | `serie:cancelada` (Paso 4) | PyME | Al cancelar una serie (sus viajes no cambian) |
 | `parada:salida_detectada` (Tarea 5) | PyME + chofer | El GPS detectó que el chofer se fue de una parada (una vez por parada) |

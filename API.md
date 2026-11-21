@@ -6682,6 +6682,68 @@ viaje no es de una serie).
 ---
 
 <a id="precio-v2"></a>
+## Precio v3 de los viajes de PyME (desde el 21-11-2026)
+
+Los viajes **nuevos** (crear, crear serie, editar, `estimar-precio`) salen con `version_precio: 3`.
+La v2 (sección siguiente) sigue para los viajes creados con ella: **un viaje se cierra, se muestra en
+vivo y se calcula siempre con la versión con la que se estimó**. Editar un viaje v1 o v2 lo pasa a
+la versión activa (se recalcula aunque solo cambie el motivo). El backend puede volver a la v2 para los
+viajes nuevos con `PRECIO_VERSION_ACTIVA=2`: el front tiene que aceptar `version_precio` 2 y 3.
+
+Por qué: la v2 daba precios muy altos en viajes simples (bloque mínimo de 2 h, cobro fijo de $25.000
+por parada además de su tiempo, y todos los km de un recorrido cobrados como "de ida" con la vuelta
+incluida). La v3 usa la estructura de las apps (bandera + km + minutos) y cobra la vuelta con los km
+reales del regreso.
+
+```
+precio = max(MÍNIMO, BANDERA + (km recorridos + km de regreso) × KM + minutos × MINUTO)
+         + ayudantes + recargo Provincia + escalera por piso, + IVA (factura A) + peajes
+```
+
+- **minutos**: estimado = manejo con tránsito + 15 por parada; medido = reloj desde la llegada a la
+  parada 1 hasta el corte. Se suben a fracciones de 5 minutos.
+- **km de regreso**: con 2 paradas, los mismos km del recorrido; con más, la distancia de la última
+  parada a la primera (línea recta × 1,3, con tope en los km recorridos).
+- **ayudantes** (LIVIANO / CAMION): $12.000 la hora cada uno, mínimo 2 horas. EQUIPO los incluye.
+- **Provincia**: 10 % de bandera + minutos si alguna parada está fuera de CABA (no en CAMION).
+- **escalera**: $10.000 por piso (suma de las paradas con acceso `ESCALERA`).
+- **paradas extra**: sin cobro fijo (las paga el tiempo).
+
+Parámetros por defecto (ARS, sin IVA):
+
+| Servicio | Bandera | Por km | Por minuto | Mínimo |
+|---|---|---|---|---|
+| LIVIANO | 11.500 | 1.370 | 350 | 45.000 |
+| EQUIPO | 35.000 | 1.800 | 1.400 | 150.000 |
+| CAMION | 40.000 | 2.500 | 930 | 260.000 |
+
+Ejemplos (LIVIANO, sin ayudante, sin factura, sin peajes): Palermo → Caballito (6 km) **$47.000**
+(v2: $84.000); Belgrano → San Cristóbal (9,4 km) **$60.000** (v2: $84.000); reparto de 6 paradas
+en CABA (30 km) **$134.000** (v2: $240.000); Belgrano → La Plata **$235.000** (v2: $298.000).
+
+### Desglose v3
+
+Mismas claves comunes que la v2: `version` (3), `servicio`, `horas`, `horas_facturables`,
+`tiempo`, `km_ida` (= km recorridos), `distancia`, `regimen`, `precio_base`, `ayudantes`,
+`costo_ayudantes`, `recargo_provincia`, `recargo_escalera`, `paradas_extra`, `monto_paradas_extra`,
+`subtotal_sin_iva`, `factura_a`, `iva`, `peajes`, `fuente_peajes`, `peajes_detalle`,
+`ajuste_redondeo`, `total`, `bajo`, `alto`, `parametros`, `entradas`. Cambia el sentido de:
+
+- `regimen`: `"MINIMO"` (se cobró el mínimo) o `"TARIFA"` (bandera + km + minutos). En la v2 era
+  `"TIEMPO"` / `"DISTANCIA"`.
+- `tiempo` = bandera + minutos; `horas_facturables` = `minutos_cobrables / 60`.
+
+Se suman: `minutos`, `minutos_cobrables`, `bandera`, `monto_minutos`, `km_recorridos`,
+`km_regreso`, `km_cobrables`, `minimo`, `minimo_aplicado`, `horas_ayudante`, `pisos_escalera`.
+No existe `tiempo_base` (es de la v2). `parametros`: `bandera`, `km`, `minuto`, `minimo`,
+`regreso_porcentaje`, `fraccion_minutos`, `hora_ayudante`, `ayudante_minimo_horas`,
+`recargo_provincia_porcentaje`, `escalera_por_piso`, `parada_extra`, `iva_porcentaje`,
+`redondeo`, `rango_bajo_porcentaje`, `rango_alto_porcentaje`.
+
+Columnas de compatibilidad del viaje v3: `tarifa_hora` = minuto × 60 del servicio, `tarifa_km` = km
+del servicio. El dataset admin (`GET /api/admin/precios/dataset`) trae viajes v2 y v3 con la columna
+`version_precio`.
+
 ## Precio v2 de los viajes de PyME
 
 El precio de los viajes **internos** (de PyME) pasa a la **v2**, calibrada con 52 presupuestos

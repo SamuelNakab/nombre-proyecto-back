@@ -51,6 +51,22 @@ describe('configPrecio', () => {
     expect(v.PRECIO_GPS_MIN_PUNTOS).toBe(3);
   });
 
+  it('PRECIO_VERSION_ACTIVA: 2 o 3 (default 3); otra cosa -> default e invalida', () => {
+    expect(configPrecio({}).PRECIO_VERSION_ACTIVA).toBe(3);
+    expect(configPrecio({ PRECIO_VERSION_ACTIVA: '2' }).PRECIO_VERSION_ACTIVA).toBe(2);
+    const { valores, invalidas } = leerConfigPrecio({ PRECIO_VERSION_ACTIVA: '1' });
+    expect(valores.PRECIO_VERSION_ACTIVA).toBe(3);
+    expect(invalidas).toEqual([{ nombre: 'PRECIO_VERSION_ACTIVA', valor: '1', defecto: 3 }]);
+  });
+
+  it('defaults de la v3', () => {
+    const v = configPrecio({});
+    expect(v.PRECIO_V3_MINIMO_LIVIANO).toBe(45000);
+    expect(v.PRECIO_V3_KM_LIVIANO).toBe(1370);
+    expect(v.PRECIO_V3_PARADA_EXTRA).toBe(0);
+    expect(configPrecio({ PRECIO_V3_FRACCION_MINUTOS: '0' }).PRECIO_V3_FRACCION_MINUTOS).toBe(5);
+  });
+
   it('advertirConfigPrecio loguea una linea por invalida', () => {
     const log = vi.fn();
     const r = advertirConfigPrecio({ PRECIO_KM_IDA: '-1', PRECIO_REDONDEO: 'x' }, log);

@@ -28,7 +28,6 @@
     "@sentry/node": "10.76.2",
     "@turf/turf": "^7.3.5",
     "cors": "^2.8.6",
-    "docker": "^1.0.0",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-rate-limit": "8.7.0",

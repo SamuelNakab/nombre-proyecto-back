@@ -1,3 +1,4 @@
+import { CLIENTE_CONTRAPARTE, CONDUCTOR_CONTRAPARTE } from '../services/vista-contraparte.js';
 import { z } from 'zod';
 import prisma from '../config/prisma.js';
 import {
@@ -249,8 +250,11 @@ export async function obtenerViaje(req, res) {
     include: {
       paradas: { orderBy: { orden: 'asc' } },
       condiciones_req: true,
-      cliente: { include: { usuario: true } },
-      conductor: { include: { usuario: true } },
+      // Lista blanca de la otra parte (vista-contraparte.js): nombre, apellido y
+      // telefono. Antes iba el Usuario completo (email, DNI, firebase_uid) y la
+      // fila Conductor (licencia).
+      cliente: CLIENTE_CONTRAPARTE,
+      conductor: CONDUCTOR_CONTRAPARTE,
       // Vehiculo con el que se hace el viaje: lo elige el conductor al aceptar
       // (independiente) o el gerente al asignar (empresa). null mientras no hay
       // conductor asignado.
@@ -970,7 +974,9 @@ export async function listarMisViajes(req, res) {
     where: { id_cliente: cliente.id_cliente, id_organizacion: null },
     include: {
       paradas: true,
-      conductor: { include: { usuario: true } },
+      // Lista blanca del conductor (vista-contraparte.js): antes el cliente
+      // recibia su Usuario completo y la licencia.
+      conductor: CONDUCTOR_CONTRAPARTE,
       // Canal 2/6 de las metricas por etapa.
       ...INCLUDE_HISTORIAL,
     },

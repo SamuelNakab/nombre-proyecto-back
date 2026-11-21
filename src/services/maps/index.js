@@ -19,20 +19,27 @@
 // estimar responden el error; el ETA saltea ese ciclo; el desvio mantiene la
 // ruta anterior.
 //
-// MAPS_PROVIDER=routes (default) | legacy (Directions; rollback temporal).
-// MAPS_TIMEOUT_MS (default 8000): timeout por llamada. Los dos se leen en cada
-// llamada.
+// Proveedor UNICO: Routes API. El rollback a Directions (maps/legacy.js,
+// MAPS_PROVIDER=legacy) se borro el 21-11-2026, con Routes estable en production
+// desde el Paso 3; MAPS_PROVIDER ya no cambia nada (si vale otra cosa que
+// routes, un warning al primer uso).
+// MAPS_TIMEOUT_MS (default 8000): timeout por llamada, se lee en cada llamada.
 import * as routes from './routes.js';
-import * as legacy from './legacy.js';
 import { ErrorMaps, errorDeRed, errorDesdeHttp, noDisponible } from './comun.js';
 
 export { ErrorMaps } from './comun.js';
 
-const PROVEEDORES = { routes, legacy };
+const PROVEEDORES = { routes };
 const TIMEOUT_DEFAULT_MS = 8000;
+let avisoProveedor = false;
 
 export function proveedorMaps() {
-  return process.env.MAPS_PROVIDER === 'legacy' ? 'legacy' : 'routes';
+  const pedido = process.env.MAPS_PROVIDER;
+  if (pedido && pedido !== 'routes' && !avisoProveedor) {
+    avisoProveedor = true;
+    console.warn(`[maps] MAPS_PROVIDER=${pedido} ya no existe (se borro legacy.js): se usa routes`);
+  }
+  return 'routes';
 }
 
 export function timeoutMapsMs() {
@@ -55,8 +62,7 @@ const resumenSku = () =>
     .join(' ');
 
 // Hace UNA llamada: arma el pedido con el proveedor, fetch con timeout, lee la
-// respuesta y loguea operacion, ms y status. Nunca loguea la URL (en legacy
-// lleva la key) ni la key.
+// respuesta y loguea operacion, ms y status. Nunca loguea la URL ni la key.
 async function llamar(operacion, datos) {
   const nombre = proveedorMaps();
   const proveedor = PROVEEDORES[nombre];
@@ -107,16 +113,13 @@ export function calcularEta({ origen, destino }) {
   return llamar('eta', { origen, destino });
 }
 
-// Peajes de un viaje completo: UNA llamada Enterprise (Routes, TOLLS). Solo con
-// MAPS_PROVIDER=routes: legacy no implementa esta operacion (el caller,
-// peajes.service, ni la llama).
+// Peajes de un viaje completo: UNA llamada Enterprise (Routes, TOLLS).
 // { puntos: [parada, ...] (>= 2), salida: Date, ahora?: Date }
 //   -> { ida, incompleto, tramos }
 export function calcularPeajes({ puntos, salida, ahora = new Date() }) {
   if (!Array.isArray(puntos) || puntos.length < 2) {
     throw new Error('calcularPeajes: hacen falta al menos 2 puntos');
   }
-  if (proveedorMaps() !== 'routes') throw noDisponible('peajes solo con MAPS_PROVIDER=routes');
   return llamar('peajes', { puntos, salida, ahora });
 }
 

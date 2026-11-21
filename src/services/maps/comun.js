@@ -1,6 +1,6 @@
 // Piezas PURAS de la capa de Google (sin red, sin env): errores tipados,
 // conversiones de unidades y polilineas. Las comparten los dos proveedores
-// (routes.js y legacy.js) y se testean sin red en comun.test.js.
+// (routes.js; legacy.js se borro el 21-11-2026) y se testean sin red en comun.test.js.
 import { ErrorNegocio } from '../error-negocio.js';
 
 // ─── Errores ─────────────────────────────────────────────────────────────────

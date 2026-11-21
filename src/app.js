@@ -65,7 +65,9 @@ app.use(cors(corsConfig.express));
 // 409 de desvincular con un viaje en curso).
 // 'precio-v3': precio v3 de los viajes nuevos (el simulador chequea
 // version_precio 3 en la respuesta de crear).
-const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3'];
+// 'datos-contraparte': lista blanca de la otra parte en viajes legacy y admin
+// revocable (seguridad antes del piloto, 21-11-2026).
+const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3', 'datos-contraparte'];
 
 // /health NO toca la base (UptimeRobot lo consulta cada 5 minutos y Neon tiene que
 // poder dormirse) y queda FUERA del rate limit. `version` = commit corto del deploy

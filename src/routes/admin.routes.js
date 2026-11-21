@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { verificarToken, requireRol } from '../middlewares/auth.middleware.js';
+import { verificarTokenRevocable, requireRol, requireAdminPermitido } from '../middlewares/auth.middleware.js';
 import {
   listarUsuarios,
   obtenerUsuario,
@@ -13,8 +13,10 @@ import { datasetPrecios } from '../controllers/admin-precios.controller.js';
 
 const router = Router();
 
-// Todos los endpoints admin requieren token valido + rol ADMIN.
-router.use(verificarToken, requireRol('ADMIN'));
+// Todos los endpoints admin requieren token valido Y NO REVOCADO (checkRevoked:
+// deshabilitar a alguien en Firebase lo corta en el acto) + rol ADMIN + estar en
+// ADMIN_PERMITIDOS si la variable existe (ver auth.middleware.js).
+router.use(verificarTokenRevocable, requireRol('ADMIN'), requireAdminPermitido);
 
 router.get('/usuarios', listarUsuarios);
 router.get('/usuarios/:id', obtenerUsuario);

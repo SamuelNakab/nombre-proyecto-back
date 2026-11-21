@@ -1,13 +1,15 @@
 // PRECIO de los viajes INTERNOS: elige v1 o v2 y arma lo que se persiste.
 //
 // Regla de version (Viaje.version_precio):
+//   - 3    -> v3 (precio-v3.js) con el SNAPSHOT del viaje. Es la de los viajes
+//             NUEVOS mientras PRECIO_VERSION_ACTIVA sea 3 (default).
 //   - 2    -> v2 (precio-v2.js) con el SNAPSHOT del viaje (precio_parametros):
 //             el medido y el vivo usan los parametros con los que se estimo, no
-//             el env actual.
+//             el env actual. Es la de los viajes nuevos con PRECIO_VERSION_ACTIVA=2.
 //   - null -> v1 (precio-real.js, la formula de siempre): viajes creados antes
 //             de este cambio, o por el codigo viejo de main mientras conviven.
 //   Un viaje se cierra SIEMPRE con la version con la que se estimo. Crear, crear
-//   serie y editar (este codigo) dejan el viaje en v2.
+//   serie y editar (este codigo) dejan el viaje en la version ACTIVA.
 //
 // El marketplace (POST /api/viajes, estimar-costo, cerrarViaje legacy) no pasa
 // por aca: sigue con estimarCosto / precioDesdeMediciones.
@@ -17,6 +19,7 @@ import { configPrecio } from '../config/precio.js';
 import { reportarError } from '../config/sentry.js';
 import { ErrorNegocio } from './error-negocio.js';
 import { calcularPrecioV2, VERSION_V2 } from './precio-v2.js';
+import { calcularPrecioV3, VERSION_V3 } from './precio-v3.js';
 import { entradasEstimado, entradasMedido, validarDatosPrecio, CAMPOS_DECLARADOS } from './precio-entradas.js';
 import { estimarRecorrido, tiempoPeonMinutos, salidaDelOrigen } from './estimacion.service.js';
 import { calcularTramo } from './maps/index.js';
@@ -25,7 +28,24 @@ import { clasificarZona } from './zona.service.js';
 import { precioDesdeMediciones } from './precio-real.js';
 import { horasAMinutos } from './duracion.service.js';
 
-export const esV2 = (viaje) => viaje?.version_precio === VERSION_V2;
+// Version de la formula para los viajes NUEVOS (PRECIO_VERSION_ACTIVA, 2 o 3).
+export const versionActiva = (p = configPrecio()) => (p.PRECIO_VERSION_ACTIVA === VERSION_V2 ? VERSION_V2 : VERSION_V3);
+
+// Un viaje con precio por SNAPSHOT (v2 o v3). El nombre quedo de la v2.
+export const esV2 = (viaje) => viaje?.version_precio === VERSION_V2 || viaje?.version_precio === VERSION_V3;
+
+// La formula de una version con snapshot.
+export function calcularPorVersion(version, entradas, parametros) {
+  return version === VERSION_V3 ? calcularPrecioV3(entradas, parametros) : calcularPrecioV2(entradas, parametros);
+}
+
+// Valor hora / km que van a las columnas de compatibilidad tarifa_hora / tarifa_km.
+function tarifasCompatibles(version, p, servicio) {
+  if (version === VERSION_V3) {
+    return { tarifa_hora: p[`PRECIO_V3_MINUTO_${servicio}`] * 60, tarifa_km: p[`PRECIO_V3_KM_${servicio}`] };
+  }
+  return { tarifa_hora: p[`PRECIO_HORA_${servicio}`], tarifa_km: p.PRECIO_KM_IDA };
+}
 
 // ─── Validacion de lo declarado (Parte B) ────────────────────────────────────
 
@@ -46,10 +66,11 @@ export async function facturaAPorDefecto(id_organizacion) {
 
 // ─── Estimado ────────────────────────────────────────────────────────────────
 
-// Precio v2 a partir de un recorrido ya estimado (sin llamar a Google): crear,
-// editar sin cambios de paradas / fecha, series. peajesGoogle: { ida,
-// incompleto, error } (de obtenerPeajesGoogle o de la fila del viaje) o null.
-// Devuelve { total, bajo, alto, desglose, snapshot }.
+// Precio (version ACTIVA: v3 o v2) a partir de un recorrido ya estimado (sin
+// llamar a Google): crear, editar sin cambios de paradas / fecha, series.
+// peajesGoogle: { ida, incompleto, error } (de obtenerPeajesGoogle o de la fila
+// del viaje) o null. El nombre quedo de la v2.
+// Devuelve { version, total, bajo, alto, desglose, snapshot }.
 export function precioV2DesdeRecorrido({
   paradas,
   totales,
@@ -58,6 +79,7 @@ export function precioV2DesdeRecorrido({
   peajesGoogle = null,
   parametros = configPrecio(),
 }) {
+  const version = versionActiva(parametros);
   const { entradas, snapshot } = entradasEstimado(
     {
       paradas,
@@ -67,9 +89,10 @@ export function precioV2DesdeRecorrido({
       facturaAOrganizacion,
       peajesGoogle,
     },
-    parametros
+    parametros,
+    version
   );
-  return { ...calcularPrecioV2(entradas, parametros), snapshot };
+  return { ...calcularPorVersion(version, entradas, parametros), snapshot };
 }
 
 // Peajes de Google para una estimacion: UNA llamada Enterprise (o el cache), con
@@ -120,18 +143,18 @@ export function peajesGoogleDeViaje(viaje) {
   };
 }
 
-// Columnas del viaje para un precio v2 estimado. Compatibilidad con el codigo
-// viejo (misma base): zona se sigue escribiendo; tarifa_hora = PRECIO_HORA del
-// servicio y tarifa_km = PRECIO_KM_IDA (del snapshot); precio_estimado = total.
+// Columnas del viaje para un precio estimado v2 / v3. Compatibilidad con el
+// codigo viejo: zona se sigue escribiendo; tarifa_hora / tarifa_km = v2:
+// PRECIO_HORA del servicio y PRECIO_KM_IDA; v3: PRECIO_V3_MINUTO x 60 y
+// PRECIO_V3_KM del servicio (del snapshot); precio_estimado = total.
 // tiempo_capital / distancia_provincia quedan null en v2. Lo declarado se guarda
 // tal cual (null = no declarado).
 export function columnasPrecioV2(precio, zona, declarados) {
   const p = precio.snapshot.parametros;
   const out = {
-    version_precio: VERSION_V2,
+    version_precio: precio.version,
     zona,
-    tarifa_hora: p[`PRECIO_HORA_${precio.desglose.servicio}`],
-    tarifa_km: p.PRECIO_KM_IDA,
+    ...tarifasCompatibles(precio.version, p, precio.desglose.servicio),
     tiempo_capital: null,
     distancia_provincia: null,
     precio_estimado: precio.total,
@@ -152,7 +175,7 @@ export function columnasPrecioV2(precio, zona, declarados) {
 export function serializarEstimacionPrecio({ zona, recorrido, precio }) {
   const e = precio.snapshot.entradas;
   return {
-    version_precio: VERSION_V2,
+    version_precio: precio.version,
     zona,
     total: precio.total,
     bajo: precio.bajo,
@@ -206,6 +229,7 @@ export function inicioDelPrecio(viaje) {
   return ordenadas(viaje.paradas)[0]?.llegada_real ?? viaje.fecha_inicio ?? null;
 }
 
+// Medido / vivo de un viaje con snapshot (v2 o v3), con la formula de SU version.
 function medidoV2(viaje, { corte, medicion, incompleto }) {
   const entradas = entradasMedido({
     snapshot: viaje.precio_parametros,
@@ -215,7 +239,7 @@ function medidoV2(viaje, { corte, medicion, incompleto }) {
     paradas: viaje.paradas,
     incompleto,
   });
-  return calcularPrecioV2(entradas, viaje.precio_parametros.parametros);
+  return calcularPorVersion(viaje.version_precio, entradas, viaje.precio_parametros.parametros);
 }
 
 const desgloseV1 = (precio, mediciones, viaje) => ({
@@ -245,7 +269,7 @@ export function precioMedido(viaje, mediciones, { corte, incompleto }) {
   if (esV2(viaje) && viaje.precio_parametros) {
     const r = medidoV2(viaje, { corte, medicion: mediciones, incompleto });
     return {
-      version: VERSION_V2,
+      version: viaje.version_precio,
       total: r.total,
       bajo: r.bajo,
       alto: r.alto,
@@ -261,7 +285,7 @@ export function precioMedido(viaje, mediciones, { corte, incompleto }) {
     };
   }
   if (esV2(viaje)) {
-    console.error(`[precio] viaje ${viaje.id_viaje} con version_precio 2 sin snapshot: se cierra con v1`);
+    console.error(`[precio] viaje ${viaje.id_viaje} con version_precio ${viaje.version_precio} sin snapshot: se cierra con v1`);
   }
   const p = precioDesdeMediciones(viaje, mediciones);
   return {
@@ -286,16 +310,16 @@ export function precioMedido(viaje, mediciones, { corte, incompleto }) {
 // ({ precio_acumulado, desglose }) + version_precio.
 //   v1: la MISMA formula que el cierre v1 (precioDesdeMediciones): en MIXTO
 //       prorratea (antes el socket cobraba tiempo total + km total).
-//   v2: reloj desde la llegada a la parada 1 hasta ahora y km GPS con el mismo
+//   v2 / v3: reloj desde la llegada a la parada 1 hasta ahora y km GPS con el mismo
 //       fallback que el cierre (estimada completa). Sin iniciar: 0.
 export function precioEnVivo(viaje, acumulado, ahora = new Date()) {
   if (esV2(viaje) && viaje.precio_parametros) {
     if (viaje.estado === 'FINALIZADO' && viaje.precio_medido != null) {
-      return { precio_acumulado: viaje.precio_medido, version_precio: VERSION_V2, desglose: viaje.precio_medido_desglose };
+      return { precio_acumulado: viaje.precio_medido, version_precio: viaje.version_precio, desglose: viaje.precio_medido_desglose };
     }
     const inicio = inicioDelPrecio(viaje);
     const enCurso = ['CARGANDO', 'EN_RUTA', 'DESCARGANDO'].includes(viaje.estado);
-    if (!inicio || !enCurso) return { precio_acumulado: 0, version_precio: VERSION_V2, desglose: null };
+    if (!inicio || !enCurso) return { precio_acumulado: 0, version_precio: viaje.version_precio, desglose: null };
     const r = medidoV2(viaje, {
       corte: ahora,
       medicion: {
@@ -305,7 +329,7 @@ export function precioEnVivo(viaje, acumulado, ahora = new Date()) {
       },
       incompleto: false,
     });
-    return { precio_acumulado: r.total, version_precio: VERSION_V2, desglose: r.desglose };
+    return { precio_acumulado: r.total, version_precio: viaje.version_precio, desglose: r.desglose };
   }
 
   if (!acumulado) return { precio_acumulado: 0, version_precio: 1, desglose: null };

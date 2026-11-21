@@ -83,6 +83,10 @@ const RONDAS = Number(process.env.RONDAS) > 0 ? Number(process.env.RONDAS) : 5;
 const FIN_DIA_TEST_SEGUNDOS = 30;
 
 const ENV_BASE = {
+  // Esta suite valida la formula v2 (y el rollback PRECIO_VERSION_ACTIVA=2). La v3
+  // (default desde el 21-11-2026) la cubren precio-v3.test.js,
+  // precio.service.test.js y el simulador del front contra staging.
+  PRECIO_VERSION_ACTIVA: '2',
   RESERVA_BARRIDO_ARRANQUE: '0',
   VENCIMIENTO_BARRIDO_ARRANQUE: '0',
   CIERRE_BARRIDO_ARRANQUE: '0',

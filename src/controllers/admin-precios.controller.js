@@ -27,6 +27,7 @@ export const COLUMNAS_DATASET = [
   'id_viaje',
   'id_organizacion',
   'id_serie',
+  'version_precio',
   'fecha_programada',
   'fecha_inicio',
   'fecha_fin',
@@ -117,6 +118,7 @@ export function filaDataset(v) {
     id_viaje: v.id_viaje,
     id_organizacion: v.id_organizacion,
     id_serie: v.id_serie,
+    version_precio: v.version_precio,
     fecha_programada: v.fecha_programada,
     fecha_inicio: v.fecha_inicio,
     fecha_fin: v.fecha_corte_precio,
@@ -190,7 +192,7 @@ export async function datasetPrecios(req, res) {
   const { page, limit, formato, desde, hasta } = parsed.data;
 
   const where = {
-    version_precio: 2,
+    version_precio: { in: [2, 3] },
     estado: 'FINALIZADO',
     id_organizacion: { not: null },
     ...(desde || hasta

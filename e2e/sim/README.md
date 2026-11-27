@@ -42,10 +42,11 @@ script. Por terminal: `cd e2e/sim && npm install && npm run postman` (con `FIREB
 
 ## Datos que deja
 
-Cada corrida crea datos reales (2 usuarios, una PyME, un vehículo, un viaje FINALIZADO con remito y uno
-CANCELADO). La base de staging la usan también el front, el e2e y las suites (hasta el 15-11-2026 era
-además la de production): los viajes que queden vivos si algo falla se cancelan
-al final, y el resto se cuenta y se borra desde la raíz del repo con
-`node scripts/restos.js --solo sim` (y `--borrar`).
+Cada corrida crea 2 usuarios (la PyME registrada con token, como un login con Google; el chofer con email
+y contraseña), una PyME, un vehículo, un viaje FINALIZADO con remito y uno CANCELADO. Al final cancela los
+viajes que hayan quedado vivos y **borra las dos cuentas** con `DELETE /api/auth/cuenta`: desaparecen de
+Firebase y en la base de staging quedan anonimizadas ("Usuario eliminado", PyME suspendida). Solo si una
+corrida se corta antes de borrarlas quedan cuentas `sim+...`: `node scripts/restos.js --solo sim` (y
+`--borrar`) desde la raíz del repo.
 
 Para un agente de código: `AGENTS.md`. Resultado de la corrida del front: `HALLAZGOS.md`.

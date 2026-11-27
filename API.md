@@ -135,9 +135,14 @@ socket.on('connect_error', (err) => {
 
 ### POST /api/auth/registro-cliente
 
-Crea una cuenta de cliente. Firebase genera las credenciales, luego se persiste en la DB.
+Crea una cuenta de cliente. Dos caminos (ver [Registro con token](#registro-con-token-login-con-google--apple)):
+- **Sin** `Authorization`: el de siempre. El backend crea la cuenta en Firebase con `email` y
+  `contrasena` y después la persiste en la DB.
+- **Con** `Authorization: Bearer <ID token de Firebase>` (login con Google, Apple o cualquier proveedor
+  de Firebase): la cuenta de Firebase ya existe. `email` y `contrasena` **no se mandan** (si llegan se
+  ignoran): el email sale del token.
 
-**Autenticación:** No requerida
+**Autenticación:** No requerida (opcional: el token del registro con token)
 
 **Body:**
 ```json
@@ -172,17 +177,21 @@ Crea una cuenta de cliente. Firebase genera las credenciales, luego se persiste 
 | Status | Body | Causa |
 |--------|------|-------|
 | 400 | `{ "error": "mensaje de validación" }` | Campo faltante o inválido |
-| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado en Firebase |
+| 400 | `{ "error": "Tu cuenta no tiene email: iniciá sesión con otro método" }` | Registro con token: el token no trae email |
+| 401 | `{ "error": "Token invalido o expirado" }` | Registro con token: token inválido o vencido |
+| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado (en Firebase o en la DB) |
 | 409 | `{ "error": "El DNI ya esta registrado" }` | DNI duplicado en DB |
+| 409 | `{ "error": "Esta cuenta ya esta registrada", "codigo": "YA_REGISTRADO" }` | Registro con token: esa cuenta de Firebase ya tiene usuario |
 | 500 | `{ "error": "Internal Server Error" }` | Error inesperado |
 
 ---
 
 ### POST /api/auth/registro-conductor
 
-Crea una cuenta de conductor.
+Crea una cuenta de conductor. Los mismos dos caminos que `registro-cliente`: sin `Authorization`
+(email + contraseña) o con el token de Firebase (sin `email` ni `contrasena` en el body).
 
-**Autenticación:** No requerida
+**Autenticación:** No requerida (opcional: el token del registro con token)
 
 **Body:**
 ```json
@@ -217,8 +226,78 @@ acepta la licencia.
 | Status | Body | Causa |
 |--------|------|-------|
 | 400 | `{ "error": "mensaje de validación" }` | Campo faltante o inválido |
-| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado en Firebase |
+| 400 / 401 / 409 | ver `registro-cliente` | Registro con token (sin email, token inválido, `YA_REGISTRADO`) |
+| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado (en Firebase o en la DB) |
 | 409 | `{ "error": "El DNI ya esta registrado" }` | DNI duplicado en DB |
+
+---
+
+### Registro con token (login con Google / Apple)
+
+Desde el 26-11-2026 (capacidad `borrar-cuenta` en `/health`). Flujo del front y del mobile:
+
+1. El usuario entra con el SDK de Firebase (Google, Apple, email / contraseña, el que sea).
+2. `POST /api/auth/login` con el ID token. Si ya está registrado → 200 y sigue como siempre.
+3. Si no → **404** `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", "email": "..." }`.
+   El front lo manda a completar el registro (nombre, apellido, DNI, teléfono, y la licencia si es chofer;
+   el email viene precargado y no se edita).
+4. `POST /api/auth/registro-cliente` o `/registro-conductor` con el **mismo** token en `Authorization` y
+   el body sin `email` ni `contrasena` → 201. Después, login normal.
+
+- **Mismo email = misma cuenta.** Lo garantiza Firebase con "una cuenta por dirección de email" (el
+  default): Google, Apple y la contraseña del mismo email son el mismo usuario de Firebase (mismo uid), así
+  que entran al mismo usuario de Fleter. Apple con "ocultar mi email" da un email `@privaterelay.appleid.com`:
+  es otra cuenta.
+- El backend **no** borra la cuenta de Firebase si el registro con token falla (es del usuario: puede
+  corregir el DNI y reintentar con el mismo token).
+- El backend no exige `email_verified` (Google y Apple lo traen verificado; el registro con contraseña
+  nunca verificó el email).
+
+---
+
+### DELETE /api/auth/cuenta
+
+Borra la cuenta del usuario autenticado. **Inmediato e irreversible.** Lo exigen las tiendas (Apple y
+Google Play) para apps con registro.
+
+**Autenticación:** Requerida, con el token **no revocado** (se consulta a Firebase) y la sesión iniciada
+hace **5 minutos o menos** (`auth_time` del token; `REAUTENTICAR_SEGUNDOS`, default 300). Si no, el front
+le pide que vuelva a iniciar sesión (contraseña, Google o Apple) y reintenta.
+
+**Body:** Ninguno
+
+**Qué hace:**
+- **Chofer:** se desvincula de todas sus PyMEs (como `DELETE /api/choferes/mis-organizaciones/:id`: sus
+  viajes no iniciados se cancelan con causa `DESVINCULACION` y sus series pasan a `BORRADA`).
+- **Miembro de una PyME (no dueño):** se va de la PyME.
+- **Dueño único de su PyME:** la PyME queda **SUSPENDIDA y sin dueño** (los datos quedan): se revocan
+  sus códigos pendientes, se desvinculan sus choferes (con lo que se cancelan sus viajes no iniciados) y
+  se cancelan las series activas.
+- La cuenta de Firebase se **borra** y se cortan sus sockets. En la base el usuario queda **anonimizado**:
+  en los viajes, historiales y miembros aparece como `nombre: "Usuario"`, `apellido: "eliminado"`, sin
+  email, DNI, teléfono, licencia ni datos de empresa. Los viajes siguen en el historial de la PyME.
+
+**Respuesta exitosa — 200:**
+```json
+{
+  "mensaje": "Cuenta eliminada",
+  "viajes_cancelados": [120, 121],
+  "series_borradas": [4],
+  "pymes_suspendidas": [7]
+}
+```
+
+**Errores posibles (en este orden):**
+| Status | Body | Causa |
+|--------|------|-------|
+| 401 | `{ "error": "Token no proporcionado" }` / `{ "error": "Token invalido o expirado" }` | Sin token, vencido o revocado |
+| 404 | `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", ... }` | La cuenta no está registrada (o ya se borró) |
+| 401 | `{ "error": "Por seguridad, volvé a iniciar sesión para confirmar que sos vos.", "codigo": "REAUTENTICAR" }` | La sesión se inició hace más de 5 minutos |
+| 403 | `{ "error": "Esta cuenta no se puede borrar desde la app: escribinos a soporte." }` | ADMIN o GERENTE |
+| 409 | `{ "error": "Tenés un viaje en curso: terminalo antes de borrar tu cuenta.", "codigo": "VIAJE_EN_CURSO", "en_curso": 120 }` | Chofer con un viaje en curso |
+| 409 | `{ "error": "Sos el dueño de tu PyME y tiene otros miembros: transferí la propiedad antes de borrar tu cuenta.", "codigo": "DUENO_CON_MIEMBROS" }` | Dueño con otros miembros activos |
+| 409 | `{ "error": "Tu PyME tiene un viaje en curso: esperá a que termine o cancelalo antes de borrar tu cuenta.", "codigo": "VIAJE_EN_CURSO", "en_curso": 120 }` | Dueño único con un viaje en curso en la PyME |
+| 409 | `{ "error": "Algo cambió mientras se borraba tu cuenta: probá de nuevo." }` | Carrera (un código canjeado o dos DELETE a la vez) |
 
 ---
 
@@ -290,7 +369,7 @@ Verifica que el usuario autenticado por Firebase existe en la DB.
 |--------|------|-------|
 | 401 | `{ "error": "Token no proporcionado" }` | Header Authorization ausente |
 | 401 | `{ "error": "Token invalido o expirado" }` | JWT inválido o vencido |
-| 404 | `{ "error": "Usuario no registrado" }` | Token válido pero sin registro en DB |
+| 404 | `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", "email": "ana@gmail.com" }` | Token válido pero sin registro en DB (p. ej. primer login con Google / Apple): completar el registro con token. `email` = el del token (o `null`). Lo devuelve **cualquier** ruta autenticada |
 
 ---
 

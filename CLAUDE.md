@@ -101,6 +101,11 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   (bandera + km con regreso + minutos, minimo por servicio, sin bloque de horas
   ni cobro fijo por parada); la v2 sigue para los viajes creados con ella y como
   rollback (PRECIO_VERSION_ACTIVA=2). Sin cambios de schema. Ver "Precio v3".
+- TAREA 4 — LOGIN CON GOOGLE / APPLE Y BORRAR CUENTA (26-11-2026, en develop):
+  registro con token de Firebase (cualquier proveedor), 404 USUARIO_NO_REGISTRADO
+  con el email, DELETE /api/auth/cuenta (anonimiza, borra en Firebase, desvincula
+  al chofer, dueño unico -> PyME SUSPENDIDA) y el simulador borrando sus cuentas.
+  Sin cambios de schema. Ver "Cuentas: login con Google / Apple y borrar cuenta".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -256,10 +261,10 @@ Todavia no esta conectada a viajes: eso es el Paso 2.
   "Dueño y permisos") -> 403 "No perteneces a esta PyME", exista o no la PyME.
 - CONDUCTOR sin vinculos: solo canjea codigos de CHOFER (GET
   mis-organizaciones le devuelve []).
-- NO existe endpoint para borrar la cuenta (ni en auth ni en admin). Si se crea,
-  TIENE que negarse mientras el usuario sea el DUEÑO de una PyME activa (primero
-  transfiere). Tampoco existe "borrar PyME" (Tarea 4): solo el dueño, con la PyME
-  bloqueada.
+- Borrar la cuenta: DELETE /api/auth/cuenta (Tarea 4, 26-11-2026; ver "Cuentas:
+  login con Google / Apple y borrar cuenta"). El dueño con otros miembros -> 409
+  (primero transfiere); el dueño UNICO si puede (la PyME queda SUSPENDIDA sin
+  dueño). "Borrar PyME" sigue sin existir.
 
 ### Modelos (prisma/schema.prisma)
 - Organizacion: nombre, cuit (normalizado, 11 digitos), razon_social?,
@@ -372,8 +377,7 @@ base compartida; hoy, el proceso viejo durante un deploy o un rollback).
 - Usar metodo_cobro / parametros_cobro del vinculo en el calculo del precio
   (hoy el viaje solo COPIA metodo_cobro del vinculo; el precio es el calculo de
   siempre).
-- Cuando se agregue un endpoint de borrar cuenta: bloquearlo para el dueño (ver
-  "Cuentas" y "Dueño y permisos").
+- HECHO (Tarea 4): borrar cuenta, bloqueado para el dueño con otros miembros.
 - Transiciones de Organizacion.estado (TRIAL / ACTIVA / SUSPENDIDA): Paso 5.
   Hoy SUSPENDIDA ya bloquea crear / editar / reasignar viajes (403).
 - Los campos legacy Cliente.cuit / nombre_empresa / direccion_principal se
@@ -1374,6 +1378,75 @@ igual. test-seguridad verifica que 5 GET /health no generan ni una prisma:query.
 - La cache de auth del handshake podria servir tambien para verificarToken de
   HTTP (hoy cada request hace verifyIdToken + 1 query).
 
+## Cuentas: login con Google / Apple y borrar cuenta (Tarea 4)
+
+Sin cambios de schema. Archivos: src/controllers/auth.controller.js (registrar,
+mensajeDuplicado, eliminarMiCuenta), src/middlewares/auth.middleware.js
+(tokenFirebaseOpcional, requireAutenticacionReciente, el 404 con codigo),
+src/services/cuenta.service.js (eliminarCuenta, datosAnonimos),
+src/sockets/auth.socket.js (olvidarUsuarioSocket). Tests: registro-token.test.js,
+cuenta.service.test.js, auth.middleware.test.js.
+
+### Registro con token
+- POST /api/auth/registro-cliente y /registro-conductor: con Authorization el
+  front ya creo la cuenta en Firebase (Google, Apple, cualquier proveedor). El
+  body es el de siempre SIN email ni contrasena (schema.omit); el email sale del
+  token (en minusculas). No se crea ni se borra nada en Firebase (la cuenta es
+  del usuario: si el DNI choca, corrige y reintenta con el mismo token). Mismo uid
+  ya registrado -> 409 YA_REGISTRADO; token sin email -> 400; token invalido -> 401
+  (no cae al camino con contrasena). Sin header: el registro de siempre.
+- "Mismo email = misma cuenta" lo garantiza Firebase (una cuenta por email,
+  default): Google / Apple / contrasena del mismo email comparten el uid. El
+  backend solo mira el uid.
+- No se exige email_verified (el registro con contrasena nunca lo verifico;
+  Google y Apple lo traen verificado).
+- El P2002 ahora dice que campo choco (mensajeDuplicado: firebase_uid / email /
+  dni). El gerente (dormido) no cambio.
+- Cualquier ruta con verificarToken*: usuario inexistente -> 404 { error,
+  codigo: 'USUARIO_NO_REGISTRADO', email } (antes sin codigo ni email); y deja
+  req.tokenFirebase (el token decodificado) ademas de req.usuario.
+
+### Borrar cuenta — DELETE /api/auth/cuenta
+- verificarTokenRevocable (checkRevoked) + requireAutenticacionReciente: auth_time
+  <= REAUTENTICAR_SEGUNDOS (300) -> si no 401 { codigo: 'REAUTENTICAR' }.
+- ADMIN / GERENTE -> 403. Inmediato, por ANONIMIZACION (la fila queda: viajes,
+  historiales y membresias la referencian): nombre "Usuario", apellido
+  "eliminado", dni ELIM<id>, email eliminado-<id>@eliminado.fleter.invalid,
+  telefono null, firebase_uid eliminado:<id>:<uuid>; licencia, datos legacy de
+  Cliente y metodos de pago en null / inactivos. esCuentaEliminada(usuario) lo
+  detecta por el dominio.
+- CHOFER: 409 VIAJE_EN_CURSO con uno en curso (despues de ponerAlDia); si no,
+  desvincularChofer (origen CHOFER) con CADA PyME.
+- CLIENTE: miembro comun -> se va (SE_FUE + historial IRSE). Dueño con otros
+  miembros activos -> 409 DUENO_CON_MIEMBROS. Dueño UNICO: 409 VIAJE_EN_CURSO si
+  la PyME tiene uno en curso (decision: no se cancela un viaje en ruta; Samuel
+  aprobo cancelar los PENDIENTES); si no, revoca los codigos pendientes,
+  desvincula cada chofer (origen ORGANIZACION: cancela sus viajes no iniciados y
+  borra sus series), cancela lo que quede vivo (cancelarViajeOrganizacion) y las
+  series ACTIVAS, y en la tx final la PyME queda SUSPENDIDA con id_dueno null
+  (los datos quedan; resolverDuenoHuerfano devuelve null sin miembros).
+- Orden: chequeos -> lo reintentable (revocar, desvincular, cancelar) -> UNA tx
+  final que, con el lock de cada PyME, re-chequea (miembros, vinculos, viaje en
+  curso), saca la membresia, suspende y anonimiza (updateMany condicionado al
+  firebase_uid leido: dos DELETE a la vez -> el segundo 409) -> despues del commit
+  admin.auth().deleteUser (si falla: log + Sentry; la base ya no apunta a ese uid,
+  esa cuenta da 404) y corte de sockets (olvidarUsuarioSocket saca sus entradas
+  de la cache del handshake + disconnectSockets de usuario:{id}).
+- Si algo falla antes de la tx final la cuenta sigue y se puede reintentar (lo ya
+  desvinculado queda desvinculado).
+- El simulador del front registra la PyME por token y borra sus dos cuentas al
+  final (capacidad 'borrar-cuenta' en /health; el poll de e2e-staging la espera).
+
+### PENDIENTES
+- Habilitar Google (y Apple cuando haya app iOS) como proveedor en Firebase, en
+  fleter-staging y fleter-prod (Samuel).
+- Web y mobile: el flujo del 404 USUARIO_NO_REGISTRADO -> completar registro, y
+  el boton de borrar cuenta con la re-autenticacion (API.md).
+- restos.js ya no cuenta las cuentas del simulador que se borraron (quedan
+  anonimizadas en staging con su PyME suspendida).
+- Marketplace dormido: un viaje LEGACY asignado al chofer que borra su cuenta no
+  se toca.
+
 ## Seguridad antes del piloto (21-11-2026)
 
 Sin cambios de schema.
@@ -1984,8 +2057,8 @@ el codigo nuevo.
 
 ### PENDIENTES
 - Correr el backfill despues del deploy de main (en las dos bases).
-- "Borrar PyME" (Tarea 4): solo el dueño, con la PyME bloqueada; y borrar cuenta:
-  negarlo mientras el usuario sea dueño de una PyME activa.
+- "Borrar PyME": solo el dueño, con la PyME bloqueada. HECHO (Tarea 4): borrar
+  cuenta, 409 para el dueño con otros miembros.
 - Historial de revocar invitaciones, si se quiere (hoy no esta en el enum).
 - Cupo de series por PyME y la cache de auth (siguen de la Tarea 6).
 

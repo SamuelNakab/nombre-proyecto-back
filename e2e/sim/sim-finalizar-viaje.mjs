@@ -16,12 +16,20 @@
  *     { error, en_curso } desde los dos lados y no cancela nada (vista previa
  *     incluida).
  *
+ *   - Tarea 4 (login con Google / Apple y borrar cuenta): la PyME se registra
+ *     CON TOKEN (login previo -> 404 USUARIO_NO_REGISTRADO, registro sin email
+ *     ni contrasena, segundo registro -> 409 YA_REGISTRADO); el chofer, con
+ *     email + contrasena. Al final borra las DOS cuentas con DELETE
+ *     /api/auth/cuenta (la PyME, sin miembros, queda SUSPENDIDA).
+ *
  * No necesita token ni front: crea sus propias cuentas (una PyME y un chofer)
  * con emails `sim+...@fleter.test`, saca el token de Firebase por REST y hace
- * todo con fetch + socket.io. Lo que crea queda en la base (es caja negra: no
- * puede borrar usuarios); se cuenta y se borra con
- * `node scripts/restos.js --solo sim [--borrar]` desde la raíz del repo. Los
- * viajes que queden vivos si algo falla se cancelan al final.
+ * todo con fetch + socket.io. Al final cancela los viajes que hayan quedado
+ * vivos y BORRA sus dos cuentas por la API: en Firebase desaparecen y en la base
+ * quedan anonimizadas ("Usuario eliminado"), con la PyME suspendida, el vehiculo
+ * y los viajes (como cualquier cuenta borrada). `node scripts/restos.js --solo
+ * sim` ya no las cuenta (buscaba por el email sim+...); solo encuentra las de una
+ * corrida que se corto antes de borrarlas.
  *
  * Uso:
  *   node e2e/sim/sim-finalizar-viaje.mjs                                  # staging
@@ -139,6 +147,34 @@ const cerca = (p) => ({ lat: p.lat + 0.00018, lng: p.lng });
 /** ~1,1 km al norte: fuera del radio. */
 const lejos = (p) => ({ lat: p.lat + 0.01, lng: p.lng });
 
+const IDENTITY = "https://identitytoolkit.googleapis.com/v1/accounts";
+
+/** Firebase por REST (lo mismo que hace el SDK del front). */
+async function firebase(op, body) {
+  const res = await fetch(`${IDENTITY}:${op}?key=${FIREBASE_KEY}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+async function loguear(email, contrasena) {
+  const data = await firebase("signInWithPassword", { email, password: contrasena, returnSecureToken: true });
+  if (!data.idToken) throw new Error(`No se pudo loguear ${email} en Firebase: ${JSON.stringify(data)}`);
+  return data.idToken;
+}
+
+// Las cuentas que se borran al final (DELETE /api/auth/cuenta).
+const cuentas = [];
+
+/**
+ * Dos caminos de registro, uno por cuenta, asi los dos quedan probados:
+ * - pyme: CON TOKEN (como el login con Google / Apple): el "front" crea la cuenta
+ *   en Firebase, el login del backend da 404 USUARIO_NO_REGISTRADO con el email,
+ *   y el registro va con Authorization y SIN email ni contrasena en el body.
+ * - chofer: el de siempre (email + contrasena; el backend crea la cuenta).
+ */
 async function crearCuenta(tipo) {
   const email = `sim+${tipo}-${sufijo}@fleter.test`;
   const contrasena = `Sim-${sufijo}`;
@@ -146,31 +182,68 @@ async function crearCuenta(tipo) {
     nombre: tipo === "pyme" ? "Pyme" : "Chofer",
     apellido: `Sim ${sufijo}`,
     dni: azar(8),
-    email,
-    contrasena,
   };
   const ruta = tipo === "pyme" ? "/api/auth/registro-cliente" : "/api/auth/registro-conductor";
-  // La licencia se sigue mandando: mientras LICENCIA_OPCIONAL no esté prendida
-  // en staging y production es obligatoria (y un conductor sin licencia rompe
-  // al Prisma viejo de production, la base es compartida).
+  // La licencia se sigue mandando: es obligatoria mientras LICENCIA_OPCIONAL no
+  // este prendida.
   if (tipo === "chofer") {
     body.nro_licencia = `LIC${sufijo}`;
     body.licencia_vencimiento = "2030-12-31T00:00:00.000Z";
   }
-  exigir(await api(null, "POST", ruta, body), 201, `registrar ${tipo}`);
 
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: contrasena, returnSecureToken: true }),
-    },
-  );
-  const data = await res.json();
-  if (!data.idToken) throw new Error(`No se pudo loguear ${email} en Firebase: ${JSON.stringify(data)}`);
-  console.log(dim(`    ${tipo}: ${email} / ${contrasena}`));
-  return data.idToken;
+  let token;
+  if (tipo === "pyme") {
+    const alta = await firebase("signUp", { email, password: contrasena, returnSecureToken: true });
+    if (!alta.idToken) throw new Error(`No se pudo crear ${email} en Firebase: ${JSON.stringify(alta)}`);
+    token = alta.idToken;
+    cuentas.push({ tipo, email, contrasena });
+    const r = await api(token, "POST", "/api/auth/login");
+    check(
+      "login con una cuenta de Firebase sin registro → 404 USUARIO_NO_REGISTRADO con el email del token",
+      r.status === 404 && r.data?.codigo === "USUARIO_NO_REGISTRADO" && r.data?.email === email,
+      JSON.stringify(r.data),
+    );
+    exigir(await api(token, "POST", ruta, body), 201, `registrar ${tipo} con token`);
+    const otra = await api(token, "POST", ruta, body);
+    check("registrar dos veces con el mismo token → 409 YA_REGISTRADO", otra.status === 409 && otra.data?.codigo === "YA_REGISTRADO", JSON.stringify(otra.data));
+  } else {
+    exigir(await api(null, "POST", ruta, { ...body, email, contrasena }), 201, `registrar ${tipo}`);
+    cuentas.push({ tipo, email, contrasena });
+    token = await loguear(email, contrasena);
+  }
+  const yo = await api(token, "POST", "/api/auth/login");
+  check(`login del ${tipo} recien registrado → 200 con su email`, yo.status === 200 && yo.data?.email === email, JSON.stringify(yo.data));
+  console.log(dim(`    ${tipo}: ${email}`));
+  return token;
+}
+
+/**
+ * Al final: borra las dos cuentas por la API (primero el chofer, despues la PyME,
+ * que queda sin miembros -> SUSPENDIDA). Cada corrida ya no deja usuarios.
+ */
+async function borrarCuentas() {
+  console.log(bold("\nBorrar las cuentas"));
+  const orden = [...cuentas.filter((c) => c.tipo === "chofer"), ...cuentas.filter((c) => c.tipo !== "chofer")];
+  for (const c of orden) {
+    let token;
+    try {
+      token = await loguear(c.email, c.contrasena); // sesion recien iniciada (auth_time)
+    } catch (e) {
+      check(`borrar la cuenta del ${c.tipo}`, false, e.message);
+      continue;
+    }
+    const r = await api(token, "DELETE", "/api/auth/cuenta");
+    check(`DELETE /api/auth/cuenta del ${c.tipo} → 200`, r.status === 200, JSON.stringify(r.data));
+    if (c.tipo === "pyme" && estado.idOrg != null) {
+      check(
+        "el dueño único borra su cuenta → su PyME en pymes_suspendidas",
+        Array.isArray(r.data?.pymes_suspendidas) && r.data.pymes_suspendidas.includes(estado.idOrg),
+        JSON.stringify(r.data),
+      );
+    }
+    const despues = await firebase("signInWithPassword", { email: c.email, password: c.contrasena, returnSecureToken: true });
+    check(`la cuenta del ${c.tipo} ya no existe en Firebase`, !despues.idToken, JSON.stringify(despues.error?.message));
+  }
 }
 
 function conectar(token, nombre, eventos) {
@@ -528,18 +601,23 @@ async function recorrido() {
   console.log(`\nViajes ${id} (finalizado) y ${id2} (cancelado), PyME ${org.id_organizacion}.`);
 }
 
-let codigo = 1;
+let cortado = false;
 try {
   await recorrido();
-  codigo = fallos === 0 ? 0 : 1;
-  console.log(fallos === 0 ? ok("Todo OK.") : bad(`${fallos} chequeo(s) fallaron.`));
 } catch (e) {
+  cortado = true;
   console.error(bad("\nCortado:"), e.message);
-  if (fallos > 0) console.log(bad(`${fallos} chequeo(s) fallaron antes del corte.`));
 } finally {
   // La base de staging la usan tambien el front, el e2e y las suites: no puede
-  // quedar un viaje vivo (hasta el 15-11-2026 era ademas la de production).
+  // quedar un viaje vivo. Despues se borran las cuentas (tambien si se corto).
   await cancelarVivos().catch((e) => console.error(bad("No se pudieron cancelar los viajes vivos:"), e.message));
   estado.sockets.forEach((s) => s.close());
+  await borrarCuentas().catch((e) => {
+    fallos++;
+    console.error(bad("No se pudieron borrar las cuentas:"), e.message);
+  });
 }
+const codigo = !cortado && fallos === 0 ? 0 : 1;
+if (codigo === 0) console.log(ok("Todo OK."));
+else if (fallos > 0) console.log(bad(`${fallos} chequeo(s) fallaron.`));
 process.exit(codigo);

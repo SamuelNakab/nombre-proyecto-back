@@ -5,6 +5,9 @@ import { generarCodigoUnico } from '../services/afiliacion.service.js';
 import { organizacionActivaDe } from '../services/organizacion.service.js';
 import { organizacionesDeChofer } from '../services/vinculo-chofer.service.js';
 import { responder400 } from '../services/errores-validacion.js';
+import { responderErrorNegocio } from '../services/error-negocio.js';
+import { eliminarCuenta } from '../services/cuenta.service.js';
+import { io } from '../sockets/index.js';
 
 // ─── Schemas de validacion ───────────────────────────────────────────────────
 
@@ -85,84 +88,96 @@ async function rollbackFirebase(uid) {
 
 // ─── Controllers ─────────────────────────────────────────────────────────────
 
-export async function registrarCliente(req, res) {
-  const parsed = schemaCliente.safeParse(req.body);
-  
+// ─── Registro: dos caminos ───────────────────────────────────────────────────
+//
+// 1. CON TOKEN (Authorization: Bearer <ID token de Firebase>; login con Google,
+//    Apple o email/contrasena creado por el front): la cuenta de Firebase YA
+//    existe. El email sale del TOKEN (lo del body se ignora) y no se manda
+//    contrasena. No se crea ni se borra nada en Firebase.
+// 2. SIN TOKEN (el de siempre): email + contrasena en el body; el backend crea la
+//    cuenta de Firebase y la borra si la base falla.
+// "Mismo email = misma cuenta": lo garantiza Firebase (una cuenta por email):
+// Google, Apple y la contrasena del mismo email comparten el uid.
+
+const OMITIR_CREDENCIALES = { email: true, contrasena: true };
+
+// P2002 con el campo que choco (meta.target es un array de columnas o el nombre
+// del indice, segun la version del engine).
+export function mensajeDuplicado(err) {
+  const target = JSON.stringify(err?.meta?.target ?? '');
+  if (target.includes('firebase_uid')) return { error: 'Esta cuenta ya esta registrada', codigo: 'YA_REGISTRADO' };
+  if (target.includes('email')) return { error: 'El email ya esta registrado' };
+  return { error: 'El DNI ya esta registrado' };
+}
+
+async function registrar(req, res, { schema, rol, relacion }) {
+  const token = req.tokenFirebase ?? null;
+  const parsed = (token ? schema.omit(OMITIR_CREDENCIALES) : schema).safeParse(req.body);
   if (!parsed.success) {
     return responder400(res, parsed);
   }
+  const { nombre, apellido, dni, telefono } = parsed.data;
 
-  const { nombre, apellido, dni, email, contrasena, telefono, cuit, nombre_empresa, direccion_principal } = parsed.data;
-
-  const firebaseUser = await crearEnFirebase(email, contrasena);
-  if (firebaseUser.conflicto === 'email') {
-    return res.status(409).json({ error: 'El email ya esta registrado' });
+  let uid;
+  let email;
+  if (token) {
+    if (!token.email) {
+      return res.status(400).json({ error: 'Tu cuenta no tiene email: iniciá sesión con otro método' });
+    }
+    const ya = await prisma.usuario.findUnique({ where: { firebase_uid: token.uid }, select: { id_usuario: true } });
+    if (ya) {
+      return res.status(409).json({ error: 'Esta cuenta ya esta registrada', codigo: 'YA_REGISTRADO' });
+    }
+    uid = token.uid;
+    email = token.email.toLowerCase();
+  } else {
+    const firebaseUser = await crearEnFirebase(parsed.data.email, parsed.data.contrasena);
+    if (firebaseUser.conflicto === 'email') {
+      return res.status(409).json({ error: 'El email ya esta registrado' });
+    }
+    uid = firebaseUser.uid;
+    email = parsed.data.email;
   }
 
   try {
     const usuario = await prisma.usuario.create({
-      data: {
-        firebase_uid: firebaseUser.uid,
-        nombre,
-        apellido,
-        dni,
-        email,
-        telefono,
-        rol: 'CLIENTE',
-        cliente: {
-          create: { cuit, nombre_empresa, direccion_principal },
-        },
-      },
+      data: { firebase_uid: uid, nombre, apellido, dni, email, telefono, rol, ...relacion(parsed.data) },
     });
     return res.status(201).json({ mensaje: 'Registrado correctamente', id_usuario: usuario.id_usuario });
   } catch (err) {
-    await rollbackFirebase(firebaseUser.uid);
+    // La cuenta de Firebase del camino CON token es del usuario (la creo el
+    // front): no se borra.
+    if (!token) await rollbackFirebase(uid);
     if (err.code === 'P2002') {
-      return res.status(409).json({ error: 'El DNI ya esta registrado' });
+      return res.status(409).json(mensajeDuplicado(err));
     }
     throw err;
   }
 }
 
-export async function registrarConductor(req, res) {
-  const parsed = schemaConductor().safeParse(req.body);
-  if (!parsed.success) {
-    return responder400(res, parsed);
-  }
+export function registrarCliente(req, res) {
+  return registrar(req, res, {
+    schema: schemaCliente,
+    rol: 'CLIENTE',
+    relacion: ({ cuit, nombre_empresa, direccion_principal }) => ({
+      cliente: { create: { cuit, nombre_empresa, direccion_principal } },
+    }),
+  });
+}
 
-  const { nombre, apellido, dni, email, contrasena, telefono, nro_licencia, licencia_vencimiento } = parsed.data;
-
-  const firebaseUser = await crearEnFirebase(email, contrasena);
-  if (firebaseUser.conflicto === 'email') {
-    return res.status(409).json({ error: 'El email ya esta registrado' });
-  }
-
-  try {
-    const usuario = await prisma.usuario.create({
-      data: {
-        firebase_uid: firebaseUser.uid,
-        nombre,
-        apellido,
-        dni,
-        email,
-        telefono,
-        rol: 'CONDUCTOR',
-        conductor: {
-          create: {
-            nro_licencia: nro_licencia ?? null,
-            licencia_vencimiento: licencia_vencimiento ? new Date(licencia_vencimiento) : null,
-          },
+export function registrarConductor(req, res) {
+  return registrar(req, res, {
+    schema: schemaConductor(),
+    rol: 'CONDUCTOR',
+    relacion: ({ nro_licencia, licencia_vencimiento }) => ({
+      conductor: {
+        create: {
+          nro_licencia: nro_licencia ?? null,
+          licencia_vencimiento: licencia_vencimiento ? new Date(licencia_vencimiento) : null,
         },
       },
-    });
-    return res.status(201).json({ mensaje: 'Registrado correctamente', id_usuario: usuario.id_usuario });
-  } catch (err) {
-    await rollbackFirebase(firebaseUser.uid);
-    if (err.code === 'P2002') {
-      return res.status(409).json({ error: 'El DNI ya esta registrado' });
-    }
-    throw err;
-  }
+    }),
+  });
 }
 
 export async function registrarGerente(req, res) {
@@ -249,4 +264,14 @@ export async function actualizarPerfil(req, res) {
     data: campos,
   });
   return res.status(200).json(usuario);
+}
+
+// DELETE /api/auth/cuenta. Reglas y orden en cuenta.service.js.
+export async function eliminarMiCuenta(req, res) {
+  try {
+    const r = await eliminarCuenta({ io, usuario: req.usuario });
+    return res.status(200).json({ mensaje: 'Cuenta eliminada', ...r });
+  } catch (err) {
+    return responderErrorNegocio(res, err);
+  }
 }

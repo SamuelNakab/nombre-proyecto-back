@@ -4,11 +4,35 @@ Copia textual de `context/api-contracts/context.md` del repo del dashboard (26-1
 el backend el 27-10-2026** con lo que reportó `HALLAZGOS.md` (radio, eventos de la última salida, payload
 de `viaje:estado_cambiado`), el pedido del front del 20-10-2026 (motivo, descripción, sin condiciones),
 la Tarea 5 (cierre sin "Salir"), el Precio v2 (el chofer no ve precios) y Dueño y permisos (desvincular
-con un viaje en curso). El contrato completo es `API.md` en la raíz del backend.
+con un viaje en curso) y la Tarea 4 (registro con token y borrar cuenta). El contrato completo es
+`API.md` en la raíz del backend.
 
 Si algo de acá no coincide con lo que hace el backend, la discrepancia se reporta; no se "arregla" el test
 para que pase. **Regla del backend: cualquier cambio en el ciclo del viaje interno actualiza este archivo
 y `sim-finalizar-viaje.mjs` en el mismo PR.**
+
+### Cuentas: login con Google / Apple y borrar cuenta (Tarea 4, 26-11-2026)
+
+1. **Login sin registro.** Cualquier ruta con token de una cuenta de Firebase que no esta registrada en
+   Fleter (p. ej. `POST /api/auth/login` despues de elegir la cuenta de Google) → **404**
+   `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", "email": "<del token>" }`. El
+   front manda a completar el registro.
+2. **Registro con token.** `POST /api/auth/registro-cliente` y `/registro-conductor` con
+   `Authorization: Bearer <ID token>`: el body **sin** `email` ni `contrasena` (si llegan se ignoran; el
+   email sale del token) → **201**. Mismo token registrado otra vez → **409**
+   `{ "codigo": "YA_REGISTRADO" }`. Token invalido → **401**. Token sin email → **400**. Sin header: el
+   registro de siempre (email + contrasena en el body), sin cambios.
+3. **Mismo email = misma cuenta**: lo resuelve Firebase (una cuenta por email); Google, Apple y la
+   contrasena del mismo email comparten el uid y entran al mismo usuario.
+4. **Borrar cuenta.** `DELETE /api/auth/cuenta` (sin body) → **200** `{ mensaje, viajes_cancelados,
+   series_borradas, pymes_suspendidas }`. Errores: sesion iniciada hace mas de 5 minutos → **401**
+   `{ "codigo": "REAUTENTICAR" }` (volver a iniciar sesion y reintentar); chofer con un viaje en curso, o
+   PyME del dueño con un viaje en curso → **409** `{ "codigo": "VIAJE_EN_CURSO", "en_curso": <id> }`;
+   dueño con otros miembros → **409** `{ "codigo": "DUENO_CON_MIEMBROS" }` (transferir antes); ADMIN /
+   GERENTE → **403**. Efecto: la cuenta de Firebase se borra, los sockets se cortan y en los viajes
+   queda "Usuario eliminado". El chofer queda desvinculado de todas sus PyMEs (sus viajes no iniciados se
+   cancelan con causa `DESVINCULACION`). El dueño **unico** deja la PyME **SUSPENDIDA** y sin dueño:
+   codigos revocados, choferes desvinculados, viajes pendientes cancelados.
 
 ### Precio v2 / v3 (viajes de PyME)
 

@@ -20,8 +20,8 @@ const cooldownSeg = () => parseInt(process.env.RUTA_RECALCULO_COOLDOWN_SEGUNDOS)
 // Maneja un ping respecto de la ruta vigente: cuenta desvios consecutivos,
 // emite alerta:desvio y, al 2do ping consecutivo desviado (si pasa el cooldown),
 // recalcula la ruta. Un ping de vuelta en ruta resetea el contador.
-// `salas`: a donde se emiten las alertas (viaje:{id} y, si es de una PyME,
-// organizacion:{id}). Ver sockets/salas.js.
+// `salas`: a donde se emiten las alertas (viaje:{id} y, si es de una PyME, la de
+// viajes de la PyME y la personal del chofer). Ver salasTracking en sockets/salas.js.
 export async function manejarDesvio(io, id_viaje, lat, lng, ruta, salas = [`viaje:${id_viaje}`]) {
   const desvio = verificarDesvio(lat, lng, ruta);
 

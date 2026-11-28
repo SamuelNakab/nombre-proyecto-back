@@ -106,6 +106,10 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   con el email, DELETE /api/auth/cuenta (anonimiza, borra en Firebase, desvincula
   al chofer, dueño unico -> PyME SUSPENDIDA) y el simulador borrando sus cuentas.
   Sin cambios de schema. Ver "Cuentas: login con Google / Apple y borrar cuenta".
+- CONTRATO CON MOBILE (27-11-2026, en develop): GET /api/config (sin auth),
+  ventana_inicio_desde / _hasta en el viaje interno y eta:actualizar / alerta:desvio
+  / ruta:recalculada tambien al chofer. Sin cambios de schema. Ver "Contrato con
+  mobile".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -1377,6 +1381,36 @@ igual. test-seguridad verifica que 5 GET /health no generan ni una prisma:query.
 - Cupo de series POR PyME (hoy es por usuario).
 - La cache de auth del handshake podria servir tambien para verificarToken de
   HTTP (hoy cada request hace verifyIdToken + 1 query).
+
+## Contrato con mobile (27-11-2026)
+
+Pedidos chicos de mobile (documento del 11/11). Sin cambios de schema; capacidad
+'contrato-mobile' en /health (el poll de e2e-staging la espera).
+
+- GET /api/config (app.js, sin auth, despues del rate limit general,
+  Cache-Control 60 s): configPublica (src/services/config-publica.js) devuelve
+  anticipacion_minima_minutos, ventana_inicio { antes_minutos, despues_minutos },
+  radio_confirmacion_metros, max_paradas_por_viaje y licencia_opcional, leidos con
+  las MISMAS funciones que deciden (anticipacionMinimaMinutos, configVentana,
+  radioConfirmacionMetros, maxParadasPorViaje, licenciaOpcional). radioConfirmacionMetros
+  reemplaza los 4 parseFloat(process.env.RADIO_CONFIRMACION_METROS) inline (iniciar,
+  confirmar-parada interno y legacy, llegada por GPS); licenciaOpcional se mudo a
+  services/licencia.js (auth.controller la re-exporta). config-publica.test.js
+  verifica las claves y que nadie vuelva a leer el radio inline.
+- ventana_inicio_desde / ventana_inicio_hasta (ventanaInicioDelViaje en
+  ventana-inicio.js: fecha_programada - antes / + despues, los mismos bordes que
+  evaluarVentanaInicio): en serializarViaje (PyME y chofer, CALCULADOS_CHOFER) y en
+  resumenViaje (viaje:asignado, viaje:editado, serie:asignada). Solo viajes internos.
+- salasTracking(viaje, id_usuario_chofer) (sockets/salas.js): salasDeViaje + la sala
+  personal del chofer en un viaje interno. La usan el emisor de ETA (gps.socket la
+  pasa en cada ping: quien manda el ping es el chofer asignado), manejarDesvio
+  (alerta:desvio y ruta:recalculada) y el ETA inmediato de salir / confirmar-parada
+  interno. mapa:actualizar, alerta:parada y costo:actualizar NO van al chofer.
+- API.md: GET /api/config, los campos de la ventana, la tabla de eventos y el 400 de
+  iniciar con la ventana cerrada mientras se procesa ("No podes iniciar el viaje: la
+  ventana para iniciar el viaje cerro a las HH:MM").
+- El simulador chequea /api/config, la ventana en viaje:asignado y en el detalle del
+  chofer, y que el chofer reciba eta:actualizar.
 
 ## Cuentas: login con Google / Apple y borrar cuenta (Tarea 4)
 

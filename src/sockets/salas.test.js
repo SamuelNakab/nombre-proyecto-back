@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const obtenerAcceso = vi.hoisted(() => vi.fn());
 vi.mock('../services/acceso-organizacion.service.js', () => ({ obtenerAcceso }));
 
-const { unirSalasPyme, sincronizarSalasMiembro, salasDeViaje, salaViajesOrganizacion, veViajes } = await import('./salas.js');
+const { unirSalasPyme, sincronizarSalasMiembro, salasDeViaje, salasTracking, salaViajesOrganizacion, veViajes } = await import('./salas.js');
 
 function socketFalso(id_usuario = 7) {
   const salas = new Set();
@@ -123,5 +123,32 @@ describe('sincronizarSalasMiembro', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     await expect(sincronizarSalasMiembro(ioFalso(), 7, 3)).resolves.toBeUndefined();
     spy.mockRestore();
+  });
+});
+
+describe('salasTracking (ETA, desvio y ruta tambien al chofer, pedido de mobile #5)', () => {
+  it('viaje de PyME: viaje, sala de viajes de la PyME y la personal del chofer', () => {
+    expect(salasTracking({ id_viaje: 9, id_organizacion: 3 }, 42)).toEqual([
+      'viaje:9',
+      'organizacion:3:viajes',
+      'usuario:42',
+    ]);
+  });
+
+  it('legacy: las de siempre (el conductor ya esta en viaje:{id})', () => {
+    expect(salasTracking({ id_viaje: 9, id_organizacion: null }, 42)).toEqual(['viaje:9']);
+  });
+
+  it('sin chofer conocido: igual que salasDeViaje', () => {
+    expect(salasTracking({ id_viaje: 9, id_organizacion: 3 }, null)).toEqual(salasDeViaje({ id_viaje: 9, id_organizacion: 3 }));
+  });
+
+  it('el costo NO usa estas salas: gps.socket lo manda solo a la PyME', async () => {
+    const { readFileSync } = await import('node:fs');
+    const src = readFileSync(new URL('./gps.socket.js', import.meta.url), 'utf8');
+    expect(src).toMatch(/iniciarEmisorEta\(io, id_viaje, salasConChofer\)/);
+    expect(src).toMatch(/manejarDesvio\(io, id_viaje, lat, lng, ruta, salasConChofer\)/);
+    expect(src).toMatch(/io\.to\(salas\)\.emit\('mapa:actualizar'/);
+    expect(src).toMatch(/io\.to\(salasCosto\)\.emit\('costo:actualizar'/);
   });
 });

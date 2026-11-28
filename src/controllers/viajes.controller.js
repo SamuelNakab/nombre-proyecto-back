@@ -53,6 +53,7 @@ import {
 import { io } from '../sockets/index.js';
 import { responder400 } from '../services/errores-validacion.js';
 import { idParam } from '../services/id-param.js';
+import { radioConfirmacionMetros } from '../services/config-publica.js';
 
 // ─── Schemas de validacion ───────────────────────────────────────────────────
 
@@ -839,7 +840,7 @@ export async function confirmarParada(req, res) {
   // Confirmacion por proximidad: reemplaza al QR firmado. El radio es
   // configurable porque 50m es agresivo para GPS urbano con edificios altos y
   // puede necesitar ajuste sin redeploy de codigo.
-  const radio_metros = parseFloat(process.env.RADIO_CONFIRMACION_METROS || '50');
+  const radio_metros = radioConfirmacionMetros();
   // Misma funcion de distancia que usa la deteccion de llegada al origen en
   // gps.socket.js — estaba inline aca y se extrajo para que no haya dos.
   const distancia_metros = distanciaMetros(lat, lng, parada);

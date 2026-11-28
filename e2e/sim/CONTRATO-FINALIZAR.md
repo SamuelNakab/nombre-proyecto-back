@@ -11,6 +11,20 @@ Si algo de acá no coincide con lo que hace el backend, la discrepancia se repor
 para que pase. **Regla del backend: cualquier cambio en el ciclo del viaje interno actualiza este archivo
 y `sim-finalizar-viaje.mjs` en el mismo PR.**
 
+### Contrato con mobile (27-11-2026)
+
+1. `GET /api/config` **sin token** → 200 `{ anticipacion_minima_minutos, ventana_inicio: { antes_minutos,
+   despues_minutos }, radio_confirmacion_metros, max_paradas_por_viaje, licencia_opcional }`.
+2. Todo viaje de PyME (listas y detalle de la PyME y del chofer, `viaje:asignado`, `viaje:editado`,
+   `serie:asignada`) trae `ventana_inicio_desde` = `fecha_programada` − `antes_minutos` y
+   `ventana_inicio_hasta` = `fecha_programada` + `despues_minutos` (ISO).
+3. `eta:actualizar`, `alerta:desvio` y `ruta:recalculada` de un viaje de PyME llegan **también al chofer**
+   (su sala personal), además de a la PyME. `mapa:actualizar`, `alerta:parada` y `costo:actualizar`
+   siguen siendo solo de la PyME.
+4. El `400` de iniciar fuera de la ventana: `"No podes iniciar el viaje: el viaje solo puede iniciarse a
+   partir de las HH:MM"` (antes) o `"... la ventana para iniciar el viaje cerro a las HH:MM"` (después),
+   con la hora de Buenos Aires.
+
 ### Cuentas: login con Google / Apple y borrar cuenta (Tarea 4, 26-11-2026)
 
 1. **Login sin registro.** Cualquier ruta con token de una cuenta de Firebase que no esta registrada en

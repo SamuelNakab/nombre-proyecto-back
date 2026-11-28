@@ -27,7 +27,8 @@ la PyME, en el chofer y en `viaje:asignado`; iniciar / confirmar lejos (400 con 
 salir (400), salir en `EN_RUTA` (400), saltear una parada (400), segundo viaje en curso (409), la PyME
 finalizando antes de la hora prevista (409) y después de cerrado (409), `PATCH /api/viajes/:id/estado` en
 viaje de PyME (400), la secuencia exacta de `viaje:estado_cambiado`, ping GPS antes de iniciar (evento
-`error`) y después de finalizar (se ignora).
+`error`) y después de finalizar (se ignora). Desde el 27-11-2026: `GET /api/config` sin token, `ventana_inicio_desde` /
+`_hasta` en `viaje:asignado` y en el detalle del chofer, y `eta:actualizar` al chofer.
 
 ## Cómo correrlo
 

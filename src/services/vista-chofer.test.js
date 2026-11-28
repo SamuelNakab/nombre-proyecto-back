@@ -45,8 +45,15 @@ describe('viajeVistaChofer', () => {
     remito_url: 'u',
     ruta_planeada: null,
     cierre: { cerrado_por: 'CHOFER' },
+    ventana_inicio_desde: 'd',
+    ventana_inicio_hasta: 'h',
   };
   const v = viajeVistaChofer(serializado);
+
+  it('trae la ventana de inicio (pedido de mobile #5)', () => {
+    expect(v.ventana_inicio_desde).toBe('d');
+    expect(v.ventana_inicio_hasta).toBe('h');
+  });
 
   it('sin precios, tarifas, snapshot ni feedback', () => {
     for (const k of ['precio_estimado', 'precio_real', 'tarifa_hora', 'precio_parametros', 'precio_pagado', 'precio_pagado_pendiente']) {

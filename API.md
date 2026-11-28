@@ -63,6 +63,38 @@ Verificación de estado del servidor. No requiere autenticación, **no toca la b
 
 ---
 
+## GET /api/config
+
+Desde el 27-11-2026 (pedido de mobile #8, capacidad `contrato-mobile` en `/health`). Los parámetros de
+negocio que la app necesita para validar y mostrar **antes** de llamar a la API. Salen de las **mismas**
+funciones con las que decide el backend, así que no se pueden desincronizar. Cambiar una variable en
+Railway se ve sin redeploy.
+
+**Autenticación:** No requerida. Va con el rate limit general. `Cache-Control: public, max-age=60`.
+
+**Respuesta — 200:**
+```json
+{
+  "anticipacion_minima_minutos": 60,
+  "ventana_inicio": { "antes_minutos": 60, "despues_minutos": 90 },
+  "radio_confirmacion_metros": 200,
+  "max_paradas_por_viaje": 10,
+  "licencia_opcional": false
+}
+```
+
+| Campo | Qué es | Variable |
+|---|---|---|
+| `anticipacion_minima_minutos` | Un viaje (o cada viaje de una serie) se crea con `fecha_programada` > ahora + esto | `ANTICIPACION_MINIMA_MINUTOS` (60) |
+| `ventana_inicio.antes_minutos` / `.despues_minutos` | El chofer puede iniciar desde `fecha_programada` − antes hasta + después; pasado eso, el viaje vence. Cada viaje ya trae `ventana_inicio_desde` / `_hasta` calculados | `VENTANA_INICIO_ANTES_MINUTOS` (60), `VENTANA_INICIO_DESPUES_MINUTOS` (90) |
+| `radio_confirmacion_metros` | Distancia máxima a la parada para iniciar (origen) y confirmar la llegada | `RADIO_CONFIRMACION_METROS` (50) |
+| `max_paradas_por_viaje` | Tope de paradas al crear, editar, en series y al estimar | `MAX_PARADAS_POR_VIAJE` (10) |
+| `licencia_opcional` | Si el registro de chofer puede ir sin licencia | `LICENCIA_OPCIONAL` (`false`) |
+
+No va en `/health`, que es para el monitoreo.
+
+---
+
 ## Errores, límites y CORS
 
 ### Formato de los errores
@@ -2056,6 +2088,10 @@ socket.on('alerta:parada', (data) => {
 ---
 
 ### Evento: eta:actualizar
+
+> **Viaje de PyME (desde el 27-11-2026):** además de a la sala de viajes de la PyME, `eta:actualizar`,
+> `alerta:desvio` y `ruta:recalculada` le llegan al **chofer** por su sala personal (`usuario:{id}`). El
+> payload es el mismo.
 
 **Dirección:** servidor → room del viaje  
 **Quién lo recibe:** cliente y conductor  
@@ -4599,6 +4635,12 @@ viaje); el front ve `estado: "VENCIDO"` y `vencido: true`, y recibe `viaje:venci
   `duracion_descarga`, `duracion_aproximacion_origen` (siempre `0` en este ciclo: el viaje se inicia en
   el origen), `puntualidad_inicio` (contra `fecha_programada`, medida en la llegada al origen =
   el inicio), `vencido` y `remito_url` (solo `FINALIZADO`). El detalle suma `ruta_planeada`.
+- **`ventana_inicio_desde`** y **`ventana_inicio_hasta`** (ISO, desde el 27-11-2026, pedido de mobile
+  #5): entre cuándo y cuándo el chofer puede tocar **Iniciar** = `fecha_programada` −
+  `VENTANA_INICIO_ANTES_MINUTOS` y + `VENTANA_INICIO_DESPUES_MINUTOS` (los dos bordes incluidos). Pasado
+  `ventana_inicio_hasta`, un viaje `ASIGNADO` o `CONFIRMADO` vence. Vienen en las listas y el detalle de la
+  PyME y del chofer, y en `viaje:asignado`, `viaje:editado` y `serie:asignada`. La app no tiene que
+  calcularla: usá estos dos campos para mostrar "podés iniciar de 9:00 a 11:30" y habilitar el botón.
 - `historial_estados`: una fila por cambio de estado (`origen` `CLIENTE` = la PyME, `CONDUCTOR` = el
   chofer, `ADMIN`, `SISTEMA`).
 
@@ -5692,7 +5734,8 @@ El chofer inicia el viaje **en el origen**. `CONFIRMADO` → **`CARGANDO`** (dir
 `confirmar-parada`).
 
 Valida las dos cosas y, si fallan, el `400` dice cuál (o las dos):
-- estar dentro de la **ventana de inicio**;
+- estar dentro de la **ventana de inicio** (`ventana_inicio_desde` / `ventana_inicio_hasta` del viaje). Las
+  horas de los mensajes son `HH:MM` de Buenos Aires, en 24 h;
 - estar a ≤ `RADIO_CONFIRMACION_METROS` (50 m) de la **primera parada** (el origen).
 
 **Respuesta exitosa — 200** (real):
@@ -5720,6 +5763,7 @@ por parada con [`salir`](#post-apichoferesviajesidsalir) y
 | 400 | `{"error": "No podes iniciar el viaje: estas a 1112m del origen y debes estar a menos de 50m"}` | Lejos del origen |
 | 400 | `{"error": "No podes iniciar el viaje: el viaje solo puede iniciarse a partir de las 01:02; estas a 1112m del origen y debes estar a menos de 50m"}` | Las dos cosas |
 | 400 | `{"error": "La ventana para iniciar el viaje cerro a las 22:53; el viaje vencio"}` | La ventana cerró (el viaje queda `VENCIDO`) |
+| 400 | `{"error": "No podes iniciar el viaje: la ventana para iniciar el viaje cerro a las 11:30"}` | La ventana cerró justo mientras se procesaba (raro: normalmente el viaje ya vence antes y sale el `400` de arriba). Puede venir junto con la distancia, separado por `; ` |
 | 400 | `{ "error": "Tenes que confirmar el viaje (elegir el vehiculo) antes de iniciarlo" }` | Sigue `ASIGNADO` |
 | 404 | `{ "error": "Viaje no encontrado" }` | No es su viaje |
 | 409 | `{"error": "Ya tenes un viaje en curso (#2115): terminalo antes de iniciar otro"}` | El chofer ya tiene **otro** viaje en curso (de cualquier PyME o del marketplace). Va después de los `400` de estado y antes de la ventana y la proximidad. Dos `iniciar` a la vez del mismo chofer: arranca uno, el otro recibe este `409` |
@@ -5869,7 +5913,7 @@ viajes**. El chofer recibe todo por su sala personal. Todos los payloads traen `
 
 | Evento | Quién lo recibe | Cuándo |
 |---|---|---|
-| `viaje:asignado` | PyME + chofer | Al crear, y al chofer nuevo al reasignar. Trae `motivo` y `descripcion`; **no** trae `condiciones_requeridas` |
+| `viaje:asignado` | PyME + chofer | Al crear, y al chofer nuevo al reasignar. Trae `motivo`, `descripcion`, `ventana_inicio_desde` y `ventana_inicio_hasta`; **no** trae `condiciones_requeridas` |
 | `viaje:desasignado` | PyME + chofer anterior | Al reasignar |
 | `viaje:editado` | PyME + chofer | Al editar. `confirmacion_anulada: true` si estaba `CONFIRMADO` |
 | `viaje:confirmado` | PyME | El chofer confirma |
@@ -5877,7 +5921,8 @@ viajes**. El chofer recibe todo por su sala personal. Todos los payloads traen `
 | `viaje:iniciado`, `viaje:estado_cambiado`, `viaje:finalizado` | PyME | Iniciar, salir, confirmar parada, cierre. `estado_cambiado` trae `{ id_viaje, estado_anterior, estado_nuevo, id_parada }` (salir de la **última** no lo emite: solo `viaje:finalizado`); `finalizado` trae `estimado`, `real` y `paradas` |
 | `viaje:cancelado` | PyME + chofer | Cualquier cancelación. `causa`: `CHOFER` / `ORGANIZACION` / `ADMIN` / `DESVINCULACION` |
 | `viaje:vencido` | PyME + chofer | Pasó a `VENCIDO`. Trae `estado_anterior` |
-| `mapa:actualizar`, `costo:actualizar`, `eta:actualizar`, `alerta:desvio`, `alerta:parada`, `ruta:recalculada` | PyME | Tracking en vivo de sus viajes en curso |
+| `mapa:actualizar`, `costo:actualizar`, `alerta:parada` | PyME | Tracking en vivo de sus viajes en curso. El chofer no los recibe (la posición es la suya y no ve precios) |
+| `eta:actualizar`, `alerta:desvio`, `ruta:recalculada` | PyME + **chofer** | Tracking en vivo. Desde el 27-11-2026 (pedido de mobile #5) también al chofer por su sala personal: el tiempo hasta la próxima parada, el aviso de desvío y la ruta nueva para dibujar. Mismos payloads que en la [sección de GPS](#evento-etaactualizar) |
 | `serie:asignada` (Paso 4) | PyME + chofer | Al crear una serie: **un** evento con todos sus viajes. Ver [Series](#websocket--serieasignada-y-seriecancelada) |
 | `serie:cancelada` (Paso 4) | PyME | Al cancelar una serie (sus viajes no cambian) |
 | `parada:salida_detectada` (Tarea 5) | PyME + chofer | El GPS detectó la salida de una parada (una vez por parada). Ver [Detección de salida](#detección-de-salida-por-gps) |

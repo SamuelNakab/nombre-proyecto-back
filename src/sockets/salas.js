@@ -36,6 +36,18 @@ export function salasDeViaje(viaje) {
   return salas;
 }
 
+// Salas del TRACKING que tambien ve el chofer (pedido de mobile #5):
+// eta:actualizar, alerta:desvio y ruta:recalculada. En un viaje INTERNO el chofer
+// no esta en viaje:{id} (nadie entra), asi que se le suma su sala personal. NO va
+// para mapa:actualizar (la posicion es la suya), alerta:parada ni costo:actualizar
+// (el chofer no ve precios). Legacy: las de siempre (el conductor ya esta en
+// viaje:{id}). id_usuario_chofer = el usuario del chofer ASIGNADO.
+export function salasTracking(viaje, id_usuario_chofer) {
+  const salas = salasDeViaje(viaje);
+  if (viaje.id_organizacion !== null && id_usuario_chofer != null) salas.push(salaUsuario(id_usuario_chofer));
+  return salas;
+}
+
 // ─── Sincronizacion por usuario ──────────────────────────────────────────────
 
 // Una cola por usuario (en memoria): dos sincronizaciones del MISMO usuario no se

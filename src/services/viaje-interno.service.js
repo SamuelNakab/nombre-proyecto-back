@@ -85,6 +85,7 @@ import {
   finVentanaInicio,
   fechaProgramadaLimiteVencimiento,
   ventanaInicioDespuesMinutos,
+  ventanaInicioDelViaje,
   horaLocal,
 } from './ventana-inicio.js';
 import {
@@ -94,7 +95,8 @@ import {
   paradasConTiempos,
 } from './duracion.service.js';
 import { paradasParaCrear, faltantesContenido, mensajeFaltantes } from './viaje-validacion.js';
-import { emitirViajeInterno, emitirViajeInternoDividido, salasDeViaje } from '../sockets/salas.js';
+import { emitirViajeInterno, emitirViajeInternoDividido, salasDeViaje, salasTracking } from '../sockets/salas.js';
+import { radioConfirmacionMetros } from './config-publica.js';
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
 
@@ -327,6 +329,7 @@ function serializarViaje(viaje, vistaParada) {
     duracion_estimada: horasAMinutos(viaje.duracion_estimada_horas),
     ...calcularMetricasViaje(viaje),
     vencido: esViajeVencido(viaje),
+    ...ventanaInicioDelViaje(viaje.fecha_programada),
     cierre: bloqueCierre(viaje),
     remito_url: viaje.estado === 'FINALIZADO' ? remitoUrl(viaje.id_viaje) : null,
   };
@@ -361,6 +364,7 @@ export function resumenViaje(viaje) {
       : null,
     estado: viaje.estado,
     fecha_programada: viaje.fecha_programada,
+    ...ventanaInicioDelViaje(viaje.fecha_programada),
     // Solo para la PyME: al chofer le llega resumenVistaChofer (sin precios).
     precio_estimado: viaje.precio_estimado,
     precio_estimado_min: viaje.precio_estimado_min ?? null,
@@ -780,7 +784,7 @@ export async function iniciarViajeInterno({ io, id_usuario, id_viaje, lat, lng }
     );
   }
 
-  const radio_metros = parseFloat(process.env.RADIO_CONFIRMACION_METROS || '50');
+  const radio_metros = radioConfirmacionMetros();
   const origen = viaje.paradas[0];
   const distancia_metros = distanciaMetros(lat, lng, origen);
   if (distancia_metros > radio_metros) {
@@ -975,8 +979,9 @@ export async function salirDeParada({ io, id_usuario, id_viaje }) {
       id_parada: abierta.id_parada,
     });
     // La proxima parada cambio: ETA nuevo. Best-effort: el cambio de estado ya
-    // se hizo (si Google falla, el emisor ya saltea y loguea).
-    await etaSinTirar(io, id_viaje, salas);
+    // se hizo (si Google falla, el emisor ya saltea y loguea). El ETA llega
+    // tambien al chofer (salasTracking).
+    await etaSinTirar(io, id_viaje, salasTracking(viaje, id_usuario));
   }
 
   return {
@@ -1031,7 +1036,7 @@ export async function confirmarParadaInterna({ io, viaje, parada, id_usuario, la
     throw new ErrorNegocio(400, `Primero tenes que confirmar la parada ${siguiente?.orden ?? '-'}`);
   }
 
-  const radio_metros = parseFloat(process.env.RADIO_CONFIRMACION_METROS || '50');
+  const radio_metros = radioConfirmacionMetros();
   const distancia_metros = distanciaMetros(lat, lng, parada);
   if (distancia_metros > radio_metros) {
     throw new ErrorNegocio(
@@ -1098,7 +1103,7 @@ export async function confirmarParadaInterna({ io, viaje, parada, id_usuario, la
       estado_nuevo: 'DESCARGANDO',
       id_parada: parada.id_parada,
     });
-    await etaSinTirar(io, viaje.id_viaje, salas);
+    await etaSinTirar(io, viaje.id_viaje, salasTracking(viaje, id_usuario));
   }
 
   return {

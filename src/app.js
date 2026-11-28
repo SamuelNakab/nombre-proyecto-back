@@ -10,6 +10,7 @@ import helmet from 'helmet';
 import { configurarCors } from './config/cors.js';
 import { advertirConfigPrecio } from './config/precio.js';
 import { limitarGeneral } from './middlewares/rate-limit.middleware.js';
+import { configPublica } from './services/config-publica.js';
 import { manejarErrores, rutaNoEncontrada } from './middlewares/errores.middleware.js';
 import { saltosProxy } from './sockets/limite-handshake.js';
 import authRoutes from './routes/auth.routes.js';
@@ -69,7 +70,9 @@ app.use(cors(corsConfig.express));
 // revocable (seguridad antes del piloto, 21-11-2026).
 // 'borrar-cuenta': registro con token de Firebase (Google / Apple) y DELETE
 // /api/auth/cuenta (el simulador registra por token y borra sus cuentas).
-const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3', 'datos-contraparte', 'borrar-cuenta'];
+// 'contrato-mobile': GET /api/config, ventana_inicio_desde / _hasta en el viaje y
+// ETA / desvio / ruta recalculada tambien al chofer (pedidos de mobile del 11/11).
+const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3', 'datos-contraparte', 'borrar-cuenta', 'contrato-mobile'];
 
 // /health NO toca la base (UptimeRobot lo consulta cada 5 minutos y Neon tiene que
 // poder dormirse) y queda FUERA del rate limit. `version` = commit corto del deploy
@@ -86,6 +89,13 @@ app.get('/health', (_req, res) => {
 
 // Rate limit general por IP (despues de /health). Los estrictos van en las rutas.
 app.use(limitarGeneral);
+
+// Parametros de negocio para la app (sin autenticacion; ver config-publica.js).
+// Va despues del rate limit general: la app lo pide al arrancar.
+app.get('/api/config', (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=60');
+  res.json(configPublica());
+});
 app.use(express.json({ limit: '100kb' }));
 
 app.use('/api/auth', authRoutes);

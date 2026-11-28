@@ -279,7 +279,7 @@ async function manejar(socket, idViaje, a, b, pasos = 6) {
 }
 
 // Lo necesario para cancelar al final lo que quede vivo.
-const estado = { tPyme: null, idOrg: null, viajes: [], sockets: [] };
+const estado = { tPyme: null, idOrg: null, viajes: [], sockets: [], cfg: null };
 const FINALES = ["FINALIZADO", "CANCELADO", "RECHAZADO", "VENCIDO"];
 
 async function cancelarVivos() {
@@ -295,6 +295,22 @@ async function recorrido() {
   console.log(`Base: ${BASE}`);
   const salud = await fetch(`${BASE}/health`).then((r) => r.json());
   console.log(`Salud: ${salud.status} ${dim(JSON.stringify(salud.capacidades))}`);
+
+  // Pedido de mobile #8: los parametros de negocio, sin token.
+  const cfgRes = await fetch(`${BASE}/api/config`);
+  const cfg = await cfgRes.json().catch(() => null);
+  check(
+    "GET /api/config sin token → 200 con anticipación, ventana de inicio, radio, máximo de paradas y licencia",
+    cfgRes.status === 200 &&
+      Number.isFinite(cfg?.anticipacion_minima_minutos) &&
+      Number.isFinite(cfg?.ventana_inicio?.antes_minutos) &&
+      Number.isFinite(cfg?.ventana_inicio?.despues_minutos) &&
+      Number.isFinite(cfg?.radio_confirmacion_metros) &&
+      Number.isFinite(cfg?.max_paradas_por_viaje) &&
+      typeof cfg?.licencia_opcional === "boolean",
+    JSON.stringify(cfg),
+  );
+  estado.cfg = cfg;
 
   // ---- 1. Armado: PyME, chofer vinculado, vehículo ----
   console.log(bold("\n1. Armado"));
@@ -400,11 +416,23 @@ async function recorrido() {
 
   const asignado = await esperarEvento(eventosChofer, (e) => e.evento === "viaje:asignado" && e.data?.id_viaje === id);
   check("viaje:asignado al chofer trae el motivo", asignado?.data?.motivo === MOTIVO, JSON.stringify(asignado?.data ?? null)?.slice(0, 160));
+  // Pedido de mobile #5: la ventana de inicio = fecha_programada - antes / + despues (los de /api/config).
+  const ventanaOk = (v) => {
+    const c = estado.cfg?.ventana_inicio;
+    if (!v || !c || !v.ventana_inicio_desde || !v.ventana_inicio_hasta) return false;
+    const f = new Date(v.fecha_programada).getTime();
+    return (
+      new Date(v.ventana_inicio_desde).getTime() === f - c.antes_minutos * 60000 &&
+      new Date(v.ventana_inicio_hasta).getTime() === f + c.despues_minutos * 60000
+    );
+  };
+  check("viaje:asignado al chofer trae ventana_inicio_desde / _hasta coherentes con /api/config", ventanaOk(asignado?.data), JSON.stringify(asignado?.data ?? null)?.slice(0, 200));
 
   r = await api(tPyme, "GET", `${rutaViajes}/${id}`);
   check("detalle de la PyME → motivo y descripción", r.data?.motivo === MOTIVO && r.data?.descripcion === DESCRIPCION);
   r = await api(tChofer, "GET", `/api/choferes/viajes/${id}`);
   check("detalle del chofer → motivo y descripción, sin condiciones", r.data?.motivo === MOTIVO && r.data?.descripcion === DESCRIPCION && !("condiciones_requeridas" in (r.data ?? {})));
+  check("detalle del chofer → ventana_inicio_desde / _hasta", ventanaOk(r.data), JSON.stringify({ f: r.data?.fecha_programada, d: r.data?.ventana_inicio_desde, h: r.data?.ventana_inicio_hasta }));
   r = await api(tChofer, "GET", "/api/choferes/viajes?grupo=asignados");
   check("lista del chofer → motivo", Array.isArray(r.data) && r.data.find((v) => v.id_viaje === id)?.motivo === MOTIVO);
 
@@ -476,6 +504,13 @@ async function recorrido() {
 
   r = await api(tChofer, "POST", `/api/viajes/${id}/confirmar-parada`, { id_parada: p2.id_parada, ...cerca(PARADAS[1]) });
   check("confirmar la 2 a ~20 m → DESCARGANDO, viaje_finalizado false", r.status === 200 && r.data?.estado === "DESCARGANDO" && r.data?.viaje_finalizado === false);
+  // Pedido de mobile #5: el ETA tambien le llega al chofer (al confirmar se recalcula en el acto).
+  const etaChofer = await esperarEvento(eventosChofer, (e) => e.evento === "eta:actualizar" && e.data?.id_viaje === id, 15_000);
+  check(
+    "el chofer recibe eta:actualizar de su viaje (con proxima_parada_id y minutos_restantes)",
+    Boolean(etaChofer) && etaChofer.data.proxima_parada_id != null && Number.isFinite(etaChofer.data.minutos_restantes),
+    JSON.stringify(etaChofer?.data ?? null),
+  );
 
   console.log(bold("\n5. Parada 2 → parada 3 (la última)"));
   r = await api(tChofer, "POST", `/api/choferes/viajes/${id}/salir`);

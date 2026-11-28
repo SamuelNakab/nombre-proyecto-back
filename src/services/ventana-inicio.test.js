@@ -7,6 +7,7 @@ import {
   ventanaInicioAntesMinutos,
   ventanaInicioDespuesMinutos,
   configVentana,
+  ventanaInicioDelViaje,
   VENTANA_ANTES_DEFAULT,
   VENTANA_DESPUES_DEFAULT,
 } from './ventana-inicio.js';
@@ -94,5 +95,29 @@ describe('lectura de env (inyectada)', () => {
   it('la vieja VENTANA_INICIO_MINUTOS ya no se lee', () => {
     expect(ventanaInicioAntesMinutos({ VENTANA_INICIO_MINUTOS: '120' })).toBe(60);
     expect(ventanaInicioAntesMinutos({ VENTANA_INICIO_MINUTOS: '120', VENTANA_INICIO_ANTES_MINUTOS: '45' })).toBe(45);
+  });
+});
+
+describe('ventanaInicioDelViaje (pedido de mobile #5)', () => {
+  it('viaje a las 10:00 con 60 / 90 -> de 9:00 a 11:30, los mismos bordes que evaluarVentanaInicio', () => {
+    const f = new Date('2026-12-01T13:00:00.000Z'); // 10:00 en Buenos Aires
+    const cfg = { antes: 60, despues: 90 };
+    const v = ventanaInicioDelViaje(f, cfg);
+    expect(v.ventana_inicio_desde.toISOString()).toBe('2026-12-01T12:00:00.000Z');
+    expect(v.ventana_inicio_hasta.toISOString()).toBe('2026-12-01T14:30:00.000Z');
+    expect(evaluarVentanaInicio(v.ventana_inicio_desde, f, cfg)).toBe('DENTRO');
+    expect(evaluarVentanaInicio(v.ventana_inicio_hasta, f, cfg)).toBe('DENTRO');
+    expect(evaluarVentanaInicio(new Date(v.ventana_inicio_desde.getTime() - 1), f, cfg)).toBe('ANTES');
+    expect(evaluarVentanaInicio(new Date(v.ventana_inicio_hasta.getTime() + 1), f, cfg)).toBe('DESPUES');
+  });
+
+  it('acepta el string ISO de la fila y lee la config del env', () => {
+    const v = ventanaInicioDelViaje('2026-12-01T13:00:00.000Z', configVentana({ VENTANA_INICIO_ANTES_MINUTOS: '30', VENTANA_INICIO_DESPUES_MINUTOS: '0' }));
+    expect(v.ventana_inicio_desde.toISOString()).toBe('2026-12-01T12:30:00.000Z');
+    expect(v.ventana_inicio_hasta.toISOString()).toBe('2026-12-01T13:00:00.000Z');
+  });
+
+  it('sin fecha_programada -> null y null', () => {
+    expect(ventanaInicioDelViaje(null)).toEqual({ ventana_inicio_desde: null, ventana_inicio_hasta: null });
   });
 });

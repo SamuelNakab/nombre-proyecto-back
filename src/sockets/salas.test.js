@@ -147,7 +147,7 @@ describe('salasTracking (ETA, desvio y ruta tambien al chofer, pedido de mobile 
     const { readFileSync } = await import('node:fs');
     const src = readFileSync(new URL('./gps.socket.js', import.meta.url), 'utf8');
     expect(src).toMatch(/iniciarEmisorEta\(io, id_viaje, salasConChofer\)/);
-    expect(src).toMatch(/manejarDesvio\(io, id_viaje, lat, lng, ruta, salasConChofer\)/);
+    expect(src).toMatch(/manejarDesvio\(io, id_viaje, lat, lng, ruta, salasConChofer, contextoPyme\)/);
     expect(src).toMatch(/io\.to\(salas\)\.emit\('mapa:actualizar'/);
     expect(src).toMatch(/io\.to\(salasCosto\)\.emit\('costo:actualizar'/);
   });

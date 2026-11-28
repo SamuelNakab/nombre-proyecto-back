@@ -264,6 +264,9 @@ model Usuario {
   // Back-relations (Paso 4), NO columnas: las FKs viven en lugares y series_viaje.
   lugares_creados             Lugar[]
   series_creadas              SerieViaje[]
+  // Back-relations (notificaciones, 27-11-2026), NO columnas.
+  push_tokens                 PushToken[]
+  alertas_vistas              AlertaVista[]
 
   @@map("usuarios")
 }
@@ -349,6 +352,8 @@ model Organizacion {
   series             SerieViaje[]
   // Back-relation (Dueño y permisos), NO una columna.
   historial_permisos HistorialPermisoOrganizacion[]
+  // Back-relation (notificaciones, 27-11-2026), NO una columna.
+  alertas            AlertaOrganizacion[]
 
   @@map("organizaciones")
 }
@@ -868,6 +873,8 @@ model Viaje {
   // Back-relations (precio v2), NO columnas: las FKs viven en las tablas nuevas.
   historial_precios   HistorialPrecioViaje[]
   precio_pagado       PrecioPagadoViaje?
+  // Back-relation (notificaciones, 27-11-2026), NO una columna.
+  alertas             AlertaOrganizacion[]
 
   @@index([id_organizacion, estado])
   // Analytics: PyME + rango de fecha_programada (bounds UTC, sargable).
@@ -1076,4 +1083,66 @@ model Calificacion {
   conductor Conductor @relation(fields: [id_conductor], references: [id_conductor])
 
   @@map("calificaciones")
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICACIONES (27-11-2026): tokens de push de Expo, historial de alertas de
+// la PyME y quien vio cada alerta. Tablas NUEVAS (aditivo): sus FKs viven aca y
+// las back-relations de Usuario / Organizacion / Viaje no generan DDL.
+// ─────────────────────────────────────────────
+
+// Un token por celular (ExponentPushToken[...]). Un usuario puede tener varios
+// (celular y tablet); un token es de UN usuario: si otra cuenta lo registra en el
+// mismo celular, pasa a esa cuenta (upsert por token).
+model PushToken {
+  id_push_token  Int      @id @default(autoincrement())
+  id_usuario     Int
+  token          String   @unique
+  // 'ios' | 'android' | 'web' (validado en el controller; texto, no enum).
+  plataforma     String?
+  creado_en      DateTime @default(now())
+  actualizado_en DateTime @updatedAt
+
+  usuario Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+
+  @@index([id_usuario])
+  @@map("push_tokens")
+}
+
+// Historial de alertas de la PyME: desvios, paradas largas, viajes rechazados,
+// vencidos, por vencer, etc. tipo = texto validado contra TIPOS_ALERTA
+// (notificaciones-reglas.js), NO un enum de la base (sumar un tipo no es un
+// ALTER TYPE). id_parada sin FK (dato informativo; la parada puede borrarse al
+// editar el viaje).
+model AlertaOrganizacion {
+  id_alerta       Int      @id @default(autoincrement())
+  id_organizacion Int
+  id_viaje        Int?
+  id_parada       Int?
+  tipo            String
+  mensaje         String
+  datos           Json?
+  fecha           DateTime @default(now())
+
+  organizacion Organizacion  @relation(fields: [id_organizacion], references: [id_organizacion], onDelete: Cascade)
+  viaje        Viaje?        @relation(fields: [id_viaje], references: [id_viaje], onDelete: SetNull)
+  vistas       AlertaVista[]
+
+  @@index([id_organizacion, fecha])
+  @@index([id_viaje])
+  @@map("alertas_organizacion")
+}
+
+// "Vista" es POR USUARIO: que un miembro la marque no la marca para los demas.
+model AlertaVista {
+  id_alerta  Int
+  id_usuario Int
+  fecha      DateTime @default(now())
+
+  alerta  AlertaOrganizacion @relation(fields: [id_alerta], references: [id_alerta], onDelete: Cascade)
+  usuario Usuario            @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+
+  @@id([id_alerta, id_usuario])
+  @@index([id_usuario])
+  @@map("alertas_vistas")
 }

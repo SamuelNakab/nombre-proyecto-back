@@ -28,7 +28,10 @@ salir (400), salir en `EN_RUTA` (400), saltear una parada (400), segundo viaje e
 finalizando antes de la hora prevista (409) y después de cerrado (409), `PATCH /api/viajes/:id/estado` en
 viaje de PyME (400), la secuencia exacta de `viaje:estado_cambiado`, ping GPS antes de iniciar (evento
 `error`) y después de finalizar (se ignora). Desde el 27-11-2026: `GET /api/config` sin token, `ventana_inicio_desde` /
-`_hasta` en `viaje:asignado` y en el detalle del chofer, y `eta:actualizar` al chofer.
+`_hasta` en `viaje:asignado` y en el detalle del chofer, y `eta:actualizar` al chofer. También del 27-11-2026:
+tokens de push (registrar, repetir, inválido, borrar uno ajeno, borrar el propio) y un tercer viaje que el chofer
+rechaza: `alerta:nueva` `VIAJE_RECHAZADO` a la PyME (no al chofer), `GET` / `PATCH` de alertas, `alertas_count`
+en el detalle y `alertas` en analytics.
 
 ## Cómo correrlo
 
@@ -48,7 +51,7 @@ FLETER_API=http://localhost:3000 node e2e/sim/sim-finalizar-viaje.mjs  # contra 
 
 Cada corrida crea 2 usuarios (`sim+pyme-<n>@fleter.test` registrado **con token**, como un login con
 Google; `sim+chofer-<n>@fleter.test` con email + contraseña), una PyME, un vehículo, un viaje FINALIZADO
-con remito en R2 y uno CANCELADO. Al final cancela todo viaje vivo y **borra las dos cuentas** con
+con remito en R2, uno CANCELADO y uno RECHAZADO (con su alerta). Al final cancela todo viaje vivo y **borra las dos cuentas** con
 `DELETE /api/auth/cuenta` (también si la corrida se cortó): desaparecen de Firebase y en la base de staging
 quedan anonimizadas, con la PyME SUSPENDIDA y sus viajes. `node scripts/restos.js --solo sim [--borrar]`
 solo encuentra las cuentas de una corrida que no llegó a borrarlas.

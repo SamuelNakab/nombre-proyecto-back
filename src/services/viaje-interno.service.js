@@ -95,7 +95,7 @@ import {
   paradasConTiempos,
 } from './duracion.service.js';
 import { paradasParaCrear, faltantesContenido, mensajeFaltantes } from './viaje-validacion.js';
-import { emitirViajeInterno, emitirViajeInternoDividido, salasDeViaje, salasTracking } from '../sockets/salas.js';
+import { emitirViajeInterno, emitirViajeInternoDividido, salasDeViaje, salasTracking, avisarEventoInterno } from '../sockets/salas.js';
 import { radioConfirmacionMetros } from './config-publica.js';
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
@@ -159,7 +159,9 @@ export const INCLUDE_VIAJE_INTERNO = {
 
 // Lo que lee la PyME: lo mismo + el feedback del precio pagado (Parte D). El
 // chofer NUNCA lo lee (no se incluye en sus lecturas).
-export const INCLUDE_VIAJE_PYME = { ...INCLUDE_VIAJE_INTERNO, precio_pagado: true };
+// _count.alertas: cuantas alertas tiene el viaje en el historial de la PyME
+// (alertas_count en la lista y el detalle; solo la PyME, el chofer no las ve).
+export const INCLUDE_VIAJE_PYME = { ...INCLUDE_VIAJE_INTERNO, precio_pagado: true, _count: { select: { alertas: true } } };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -340,9 +342,10 @@ function serializarViaje(viaje, vistaParada) {
 // feedback). El viaje tiene que venir con INCLUDE_VIAJE_PYME (precioPagadoPendiente
 // TIRA si falta la relacion).
 export function serializarViajePyme(viaje) {
-  const { precio_pagado, ...sinFeedback } = viaje;
+  const { precio_pagado, _count, ...sinFeedback } = viaje;
   return {
     ...serializarViaje(sinFeedback, paradaVistaPyme),
+    alertas_count: _count?.alertas ?? 0,
     precio_pagado: serializarPrecioPagado(precio_pagado ?? null),
     precio_pagado_pendiente: precioPagadoPendiente(viaje, new Date(), configPrecio().FEEDBACK_PRECIO_EDICION_DIAS),
   };
@@ -856,6 +859,11 @@ export async function iniciarViajeInterno({ io, id_usuario, id_viaje, lat, lng }
       estado_anterior: 'CONFIRMADO',
       estado_nuevo: 'CARGANDO',
       id_parada: origen.id_parada,
+    });    // viaje:iniciado se emite directo (no por emitirViajeInterno): el aviso a la
+    // PyME (push) se dispara a mano.
+    avisarEventoInterno(io, { id_organizacion: viaje.id_organizacion, id_usuario_chofer: id_usuario }, 'viaje:iniciado', {
+      id_viaje,
+      id_organizacion: viaje.id_organizacion,
     });
   }
 

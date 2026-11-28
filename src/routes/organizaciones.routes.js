@@ -39,6 +39,7 @@ import {
 import * as precioPagado from '../controllers/precio-pagado.controller.js';
 import * as lugares from '../controllers/lugares.controller.js';
 import * as series from '../controllers/series.controller.js';
+import * as alertas from '../controllers/alertas.controller.js';
 import { analytics } from '../controllers/analytics.controller.js';
 import { limitarMaps, limitarSeries, limitarInvitaciones } from '../middlewares/rate-limit.middleware.js';
 import { PERMISOS } from '../services/permisos.js';
@@ -115,5 +116,10 @@ router.post('/:id/series', requierePermiso(GESTIONAR_VIAJES), limitarSeries, ser
 router.get('/:id/series', requierePermiso(VER_VIAJES), series.listar);
 router.get('/:id/series/:idSerie', requierePermiso(VER_VIAJES), series.obtener);
 router.post('/:id/series/:idSerie/cancelar', requierePermiso(GESTIONAR_VIAJES), series.cancelar);
+
+// Historial de alertas (desvios, paradas largas, rechazados, vencidos, por
+// vencer...). Los mismos que reciben los eventos de viajes: dueño o VER_VIAJES.
+router.get('/:id/alertas', requierePermiso(VER_VIAJES), alertas.listar);
+router.patch('/:id/alertas/vistas', requierePermiso(VER_VIAJES), alertas.marcar);
 
 export default router;

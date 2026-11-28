@@ -16,6 +16,7 @@ import {
   eliminarMiCuenta,
 } from '../controllers/auth.controller.js';
 import { limitarRegistro } from '../middlewares/rate-limit.middleware.js';
+import { registrarPushToken, eliminarPushToken } from '../controllers/alertas.controller.js';
 
 const router = Router();
 
@@ -30,5 +31,8 @@ router.get('/me', verificarToken, getMe);
 router.put('/perfil', verificarToken, actualizarPerfil);
 // Irreversible: token no revocado (checkRevoked) y sesion iniciada hace poco.
 router.delete('/cuenta', verificarTokenRevocable, requireAutenticacionReciente, eliminarMiCuenta);
+// Tokens de push de Expo (varios celulares por usuario). Cualquier rol.
+router.post('/push-token', verificarToken, registrarPushToken);
+router.delete('/push-token', verificarToken, eliminarPushToken);
 
 export default router;

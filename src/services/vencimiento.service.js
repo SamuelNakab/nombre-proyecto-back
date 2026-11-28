@@ -33,6 +33,7 @@ import {
 } from './ventana-inicio.js';
 import { emitirViajeInterno } from '../sockets/salas.js';
 import { reportarError } from '../config/sentry.js';
+import { programarAvisosViaje, cancelarAvisosViaje } from './avisos-viaje.service.js';
 
 // Estados en los que un viaje que ya paso su hora cuenta como VENCIDO. Es el
 // criterio del flag Y el del evento: los dos salen de esta lista, asi no se
@@ -132,6 +133,9 @@ export function cancelarAvisoVencimiento(id_viaje) {
     clearTimeout(handle);
     timers.delete(id_viaje);
   }
+  // Los avisos programados (recordatorio, ventana abierta, por vencer) viven y
+  // mueren con el timer de vencimiento: los cortan los mismos caminos.
+  cancelarAvisosViaje(id_viaje);
 }
 
 // Lo que corre cuando el timer dispara. RELEE el viaje de la DB en vez de
@@ -284,6 +288,8 @@ export function programarVencimientoInterno(io, id_viaje, fechaProgramada) {
   }, ms);
 
   timers.set(id_viaje, handle);
+  // Y los avisos (solo los momentos futuros; ver avisos-viaje.service).
+  programarAvisosViaje(io, id_viaje, fechaProgramada);
 }
 
 // Pasa un viaje interno a VENCIDO si corresponde. Devuelve true si lo vencio.

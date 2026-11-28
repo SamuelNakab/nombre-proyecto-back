@@ -124,6 +124,7 @@ export function emitirViajeInternoDividido(io, { id_organizacion, id_usuario_cho
   if (!io) return;
   if (id_organizacion != null) io.to(salaViajesOrganizacion(id_organizacion)).emit(evento, payloadPyme);
   if (id_usuario_chofer != null && payloadChofer) io.to(salaUsuario(id_usuario_chofer)).emit(evento, payloadChofer);
+  avisarEventoInterno(io, { id_organizacion, id_usuario_chofer }, evento, payloadPyme);
 }
 
 // Eventos del ciclo INTERNO: a la sala de viajes de la PyME, a la sala personal
@@ -136,4 +137,30 @@ export function emitirViajeInterno(io, { id_viaje, id_organizacion, id_usuario_c
   if (id_organizacion != null) salas.push(salaViajesOrganizacion(id_organizacion));
   if (id_usuario_chofer != null) salas.push(salaUsuario(id_usuario_chofer));
   if (salas.length > 0) io.to(salas).emit(evento, payload);
+  avisarEventoInterno(io, { id_organizacion, id_usuario_chofer }, evento, payload);
+}
+
+// ─── Observador de eventos (notificaciones push e historial de alertas) ─────
+//
+// Todo evento de un viaje de PyME que pasa por emitirViajeInterno /
+// emitirViajeInternoDividido le llega tambien al observador que se registre
+// (notificaciones.service, al arrancar en app.js). Los pocos eventos que se
+// emiten directo (viaje:iniciado, alerta:desvio, alerta:parada) o que no son de
+// socket (vinculo:cortado, timers de avisos) llaman a avisarEventoInterno a mano.
+// destinos = { id_organizacion, id_usuario_chofer } del emit (el chofer puede no
+// venir: el observador lo lee del viaje). Sin observador (tests, scripts) no hace
+// nada; un error del observador NUNCA corta el flujo que emitio.
+let observador = null;
+
+export function observarEventosInternos(fn) {
+  observador = typeof fn === 'function' ? fn : null;
+}
+
+export function avisarEventoInterno(io, destinos, evento, payload) {
+  if (!observador) return;
+  try {
+    observador(io, destinos ?? {}, evento, payload ?? {});
+  } catch (err) {
+    console.error(`[salas] el observador de eventos fallo con ${evento}: ${err.message}`);
+  }
 }

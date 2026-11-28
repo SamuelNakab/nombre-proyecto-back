@@ -4,12 +4,34 @@ Copia textual de `context/api-contracts/context.md` del repo del dashboard (26-1
 el backend el 27-10-2026** con lo que reportó `HALLAZGOS.md` (radio, eventos de la última salida, payload
 de `viaje:estado_cambiado`), el pedido del front del 20-10-2026 (motivo, descripción, sin condiciones),
 la Tarea 5 (cierre sin "Salir"), el Precio v2 (el chofer no ve precios) y Dueño y permisos (desvincular
-con un viaje en curso) y la Tarea 4 (registro con token y borrar cuenta). El contrato completo es
+con un viaje en curso), la Tarea 4 (registro con token y borrar cuenta), el contrato con mobile y las
+notificaciones push y alertas (27-11-2026). El contrato completo es
 `API.md` en la raíz del backend.
 
 Si algo de acá no coincide con lo que hace el backend, la discrepancia se reporta; no se "arregla" el test
 para que pase. **Regla del backend: cualquier cambio en el ciclo del viaje interno actualiza este archivo
 y `sim-finalizar-viaje.mjs` en el mismo PR.**
+
+### Push y alertas de la PyME (27-11-2026, capacidad `push-alertas`)
+
+1. `POST /api/auth/push-token { token, plataforma? }` (cualquier rol) → **200** `{ "registrado": true }`,
+   idempotente; `token` tiene que ser `ExponentPushToken[...]` / `ExpoPushToken[...]` (si no, **400**).
+   `DELETE /api/auth/push-token { token }` → **200** `{ "eliminado": true | false }` (`false` si no estaba o
+   es de otra cuenta: no se toca).
+2. Cada evento del viaje de PyME manda push (si `PUSH_HABILITADO`) con `data: { tipo, id_viaje,
+   id_organizacion, id_alerta? }`, voseo y **sin precios**. Tabla completa en `API.md`
+   ("Notificaciones push y alertas de la PyME").
+3. Lo que la PyME tiene que mirar queda en el **historial** (con el push apagado también) y sale por
+   `alerta:nueva` a la sala de viajes: `{ id_alerta, id_organizacion, id_viaje, id_parada, tipo, mensaje,
+   datos, fecha, vista: false }`. Rechazo del chofer → `tipo: "VIAJE_RECHAZADO"`. El chofer no la recibe.
+4. `GET /api/organizaciones/:id/alertas?page&limit&solo_no_vistas&id_viaje&tipo` (`VER_VIAJES`) → `{ alertas,
+   total, no_vistas, page, limit }`, las más nuevas primero, `vista` **por usuario**. El chofer → **403**.
+5. `PATCH /api/organizaciones/:id/alertas/vistas` con `{ ids: [...] }` o `{ todas: true }` → `{ marcadas,
+   no_vistas }`.
+6. El viaje de la PyME trae `alertas_count`; `GET .../analytics` trae `alertas { total, viajes_con_alertas,
+   por_tipo, ultimo_viaje_alertado? }`.
+7. `viaje:por_vencer { id_viaje, id_organizacion, estado, vence_en }` a la PyME y al chofer, 30 min antes
+   de `ventana_inicio_hasta` si el viaje sigue sin iniciar.
 
 ### Contrato con mobile (27-11-2026)
 
@@ -633,4 +655,6 @@ personal. Todos los payloads traen `id_viaje` e `id_organizacion`.
 | `serie:cancelada` (Paso 4) | PyME | Al cancelar una serie (sus viajes no cambian) |
 | `parada:salida_detectada` (Tarea 5) | PyME + chofer | El GPS detectó que el chofer se fue de una parada (una vez por parada) |
 | `viaje:cierre_habilitado` (Tarea 5) | PyME | Se habilitó el cierre manual: `motivo` `TIEMPO` (pasó la hora prevista) o `GPS` (salida detectada) |
+| `viaje:por_vencer` (27-11-2026) | PyME + chofer | 30 min antes de `ventana_inicio_hasta` si sigue sin iniciar: `{ estado, vence_en }` |
+| `alerta:nueva` (27-11-2026) | PyME | Se guardó una alerta en el historial (rechazo, cancelación del chofer, vencido, desvío, ...) |
 

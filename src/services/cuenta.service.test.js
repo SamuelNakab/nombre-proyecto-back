@@ -15,6 +15,7 @@ const db = vi.hoisted(() => {
     usuario: { updateMany: vi.fn() },
     cliente: { updateMany: vi.fn() },
     metodoPago: { updateMany: vi.fn() },
+    pushToken: { deleteMany: vi.fn() },
   };
   m.$transaction = vi.fn(async (fn) => fn(m));
   return m;
@@ -128,6 +129,7 @@ describe('chofer', () => {
       data: { nro_licencia: null, licencia_vencimiento: null },
     });
     expect(authMock.deleteUser).toHaveBeenCalledWith('uid-chofer');
+    expect(db.pushToken.deleteMany).toHaveBeenCalledWith({ where: { id_usuario: 10 } });
     expect(olvidarUsuarioSocket).toHaveBeenCalledWith('uid-chofer');
     expect(io.in).toHaveBeenCalledWith('usuario:10');
     expect(disconnectSockets).toHaveBeenCalledWith(true);

@@ -302,6 +302,8 @@ async function txFinal(usuario, id_conductor) {
       data: { cuit: null, nombre_empresa: null, direccion_principal: null },
     });
     await tx.metodoPago.updateMany({ where: { id_usuario }, data: { activo: false, mp_token: '' } });
+    // Que no le llegue ningun push mas a esos celulares.
+    await tx.pushToken.deleteMany({ where: { id_usuario } });
     return suspendidas;
   }, OPCIONES_TX);
 }

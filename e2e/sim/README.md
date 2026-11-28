@@ -43,7 +43,7 @@ script. Por terminal: `cd e2e/sim && npm install && npm run postman` (con `FIREB
 ## Datos que deja
 
 Cada corrida crea 2 usuarios (la PyME registrada con token, como un login con Google; el chofer con email
-y contraseña), una PyME, un vehículo, un viaje FINALIZADO con remito y uno CANCELADO. Al final cancela los
+y contraseña), una PyME, un vehículo, un viaje FINALIZADO con remito, uno CANCELADO y uno RECHAZADO (con su alerta). Al final cancela los
 viajes que hayan quedado vivos y **borra las dos cuentas** con `DELETE /api/auth/cuenta`: desaparecen de
 Firebase y en la base de staging quedan anonimizadas ("Usuario eliminado", PyME suspendida). Solo si una
 corrida se corta antes de borrarlas quedan cuentas `sim+...`: `node scripts/restos.js --solo sim` (y

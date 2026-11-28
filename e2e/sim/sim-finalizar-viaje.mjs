@@ -633,7 +633,61 @@ async function recorrido() {
   );
   check("hubo mapa:actualizar (el GPS simulado llegó a la PyME)", nombres.includes("mapa:actualizar"));
 
-  console.log(`\nViajes ${id} (finalizado) y ${id2} (cancelado), PyME ${org.id_organizacion}.`);
+  // ---- 8. Push y alertas (capacidad 'push-alertas') ----
+  console.log(bold("\n8. Push y alertas"));
+  const tokenExpo = (quien) => `ExponentPushToken[sim-${quien}-${sufijo}]`;
+  for (const [quien, t] of [["pyme", tPyme], ["chofer", tChofer]]) {
+    r = await api(t, "POST", "/api/auth/push-token", { token: tokenExpo(quien), plataforma: "android" });
+    check(`POST /api/auth/push-token del ${quien} → 200 { registrado: true }`, r.status === 200 && r.data?.registrado === true, JSON.stringify(r.data));
+  }
+  r = await api(tChofer, "POST", "/api/auth/push-token", { token: tokenExpo("chofer"), plataforma: "android" });
+  check("registrar el mismo token dos veces → 200 (idempotente)", r.status === 200);
+  r = await api(tChofer, "POST", "/api/auth/push-token", { token: "fcm:no-es-de-expo" });
+  check("token que no es de Expo → 400", r.status === 400);
+  r = await api(tPyme, "DELETE", "/api/auth/push-token", { token: tokenExpo("chofer") });
+  check("borrar el token de OTRO usuario → 200 { eliminado: false } (no lo toca)", r.status === 200 && r.data?.eliminado === false, JSON.stringify(r.data));
+  r = await api(tPyme, "DELETE", "/api/auth/push-token", { token: tokenExpo("pyme") });
+  check("DELETE /api/auth/push-token (logout) → 200 { eliminado: true }", r.status === 200 && r.data?.eliminado === true, JSON.stringify(r.data));
+
+  // Un tercer viaje que el chofer rechaza: VIAJE_RECHAZADO en el historial de la PyME.
+  const fecha3 = new Date(Date.now() + 90 * 60_000).toISOString();
+  const viaje3 = exigir(await api(tPyme, "POST", rutaViajes, cuerpo({ fecha_programada: fecha3 })), 201, "crear el tercer viaje");
+  const id3 = viaje3.id_viaje;
+  estado.viajes.push(id3);
+  exigir(await api(tChofer, "POST", `/api/choferes/viajes/${id3}/rechazar`), 200, "rechazar el tercer viaje");
+  const nueva = await esperarEvento(eventosPyme, (e) => e.evento === "alerta:nueva" && e.data?.id_viaje === id3);
+  check(
+    "alerta:nueva a la sala de viajes de la PyME: tipo VIAJE_RECHAZADO, mensaje sin precio, vista false",
+    nueva?.data?.tipo === "VIAJE_RECHAZADO" && typeof nueva.data.mensaje === "string" && !/\$|precio/i.test(nueva.data.mensaje) && nueva.data.vista === false,
+    JSON.stringify(nueva?.data ?? null),
+  );
+  check("alerta:nueva NO le llega al chofer", !eventosChofer.some((e) => e.evento === "alerta:nueva"));
+  const rutaAlertas = `/api/organizaciones/${org.id_organizacion}/alertas`;
+  r = await api(tPyme, "GET", `${rutaAlertas}?id_viaje=${id3}`);
+  const alerta = r.data?.alertas?.[0];
+  check(
+    "GET alertas?id_viaje= → la alerta del rechazo, no vista, con total y no_vistas",
+    r.status === 200 && r.data.total === 1 && alerta?.tipo === "VIAJE_RECHAZADO" && alerta.vista === false && r.data.no_vistas >= 1,
+    JSON.stringify(r.data),
+  );
+  r = await api(tChofer, "GET", rutaAlertas);
+  check("el chofer no lee el historial de la PyME → 403", r.status === 403);
+  r = await api(tPyme, "GET", `${rutaViajes}/${id3}`);
+  check("el detalle del viaje trae alertas_count 1", r.status === 200 && r.data?.alertas_count === 1, JSON.stringify({ alertas_count: r.data?.alertas_count }));
+  r = await api(tPyme, "PATCH", `${rutaAlertas}/vistas`, { ids: [alerta?.id_alerta] });
+  check("PATCH alertas/vistas { ids } → marcadas 1", r.status === 200 && r.data?.marcadas === 1, JSON.stringify(r.data));
+  r = await api(tPyme, "PATCH", `${rutaAlertas}/vistas`, { todas: true });
+  check("PATCH alertas/vistas { todas: true } → no_vistas 0", r.status === 200 && r.data?.no_vistas === 0, JSON.stringify(r.data));
+  r = await api(tPyme, "GET", `${rutaAlertas}?solo_no_vistas=true`);
+  check("GET alertas?solo_no_vistas=true → vacío", r.status === 200 && r.data?.alertas?.length === 0 && r.data.no_vistas === 0, JSON.stringify(r.data));
+  r = await api(tPyme, "GET", `/api/organizaciones/${org.id_organizacion}/analytics`);
+  check(
+    "analytics trae alertas { total, viajes_con_alertas, por_tipo } con el rechazo",
+    r.status === 200 && r.data?.alertas?.total >= 1 && r.data.alertas.por_tipo?.VIAJE_RECHAZADO >= 1 && r.data.alertas.viajes_con_alertas >= 1,
+    JSON.stringify(r.data?.alertas ?? null),
+  );
+
+  console.log(`\nViajes ${id} (finalizado), ${id2} (cancelado) y ${id3} (rechazado), PyME ${org.id_organizacion}.`);
 }
 
 let cortado = false;

@@ -110,6 +110,12 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   ventana_inicio_desde / _hasta en el viaje interno y eta:actualizar / alerta:desvio
   / ruta:recalculada tambien al chofer. Sin cambios de schema. Ver "Contrato con
   mobile".
+- PUSH Y ALERTAS (27-11-2026, rama feature/push-alertas -> develop): tokens de
+  Expo por usuario, push en cada evento del viaje de PyME (kill switch
+  PUSH_HABILITADO, apagado), historial de alertas de la PyME con vista por
+  usuario + alerta:nueva, recordatorios al chofer y viaje:por_vencer por timers
+  (sin pollers), alertas_count en el viaje y alertas en analytics. 3 TABLAS
+  NUEVAS. Ver "Push y alertas".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -227,6 +233,15 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   INDEX y la FK de la tabla nueva. OJO: Prisma genera los TEXT[] SIN NOT NULL: la
   columna acepta NULL y el codigo lo trata como [] (normalizarPermisos + COALESCE
   en obtenerAcceso). db push corrido por Samuel el 15-11-2026.
+- Push y alertas (27-11-2026): 3 tablas nuevas (push_tokens con unique en token
+  e indice id_usuario; alertas_organizacion con indices (id_organizacion, fecha)
+  y (id_viaje); alertas_vistas con PK (id_alerta, id_usuario) e indice
+  id_usuario) y sus 5 FKs: a usuarios / organizaciones / alertas_organizacion ON
+  DELETE CASCADE y a viajes ON DELETE SET NULL (id_parada sin FK). Las
+  back-relations en Usuario, Organizacion y Viaje no generan DDL. Revisado con el
+  migrate diff schema contra schema: solo CREATE TABLE, CREATE (UNIQUE) INDEX y
+  las FKs de las tablas nuevas. Ningun enum (tipo y plataforma son TEXT validados
+  en el codigo: un tipo nuevo no es un ALTER TYPE).
 - OJO con relajar un NOT NULL: es compatible para ESCRIBIR, pero el Prisma VIEJO
   TIRA al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios,
   que trae `conductor: true`). Hoy "Prisma viejo" = el proceso que sigue
@@ -1412,6 +1427,97 @@ Pedidos chicos de mobile (documento del 11/11). Sin cambios de schema; capacidad
 - El simulador chequea /api/config, la ventana en viaje:asignado y en el detalle del
   chofer, y que el chofer reciba eta:actualizar.
 
+## Push y alertas (27-11-2026)
+
+Tarea 7 de Notion. Archivos: src/services/push.service.js (Expo), 
+notificaciones-reglas.js (PURO: que se avisa, a quien y con que texto; la tabla
+para mobile), notificaciones.service.js (el observador: alerta + push),
+alertas.service.js (historial, vistas, resumen para analytics),
+avisos-viaje.service.js (recordatorios y por vencer), controllers/alertas.controller.js.
+Capacidad 'push-alertas' en /health (el poll de e2e-staging la espera).
+
+### Como se engancha — un observador, sin tocar cada accion
+- salas.js: emitirViajeInterno y emitirViajeInternoDividido llaman a
+  avisarEventoInterno(io, { id_organizacion, id_usuario_chofer }, evento, payload)
+  despues de emitir. observarEventosInternos(fn) registra UN observador
+  (activarNotificaciones, en app.js apenas existe io, antes de los barridos). El
+  observador va en try/catch: nunca corta el flujo que emitio.
+- Eventos que no pasan por esos emisores se avisan a mano con avisarEventoInterno:
+  viaje:iniciado (iniciarViajeInterno), vinculo:cortado (desvincularChofer, UNO por
+  desvinculacion con viajes_cancelados: la cancelacion por DESVINCULACION no avisa
+  por viaje), alerta:desvio (manejarDesvio, solo el primer ping de cada episodio y
+  solo viajes de PyME: contexto que arma gps.socket) y alerta:parada (gps.socket,
+  una vez por detencion con gps:{id}:parada_alertada SET NX EX 3600; se borra al
+  moverse y en limpiarGPS).
+- procesarEvento es async y fire-and-forget: errores al log + Sentry. Lee el viaje
+  (fecha, PyME, chofer) solo si el evento esta en EVENTOS_CON_AVISO: el resto (GPS,
+  estado_cambiado, mapa) no hace ni una query.
+
+### Reglas (notificaciones-reglas.js) — editar SOLO aca
+- reglaDeEvento(evento, payload, ctx) -> { chofer, pyme, alerta }. Nadie recibe
+  push de su propia accion; voseo; NUNCA precios (test: ni $, ni "precio", ni ARS);
+  la alerta usa el MISMO texto que el push de la PyME. Tabla completa en API.md.
+- TIPOS_ALERTA (10): VIAJE_RECHAZADO, VIAJE_CANCELADO_POR_CHOFER,
+  VIAJE_CANCELADO_POR_ADMIN, CHOFER_DESVINCULADO, VIAJE_VENCIDO, VIAJE_POR_VENCER,
+  VIAJE_CERRADO_AUTOMATICO, CIERRE_HABILITADO, DESVIO, PARADA_LARGA. Lo
+  informativo (confirmado, iniciado, terminado) es solo push.
+- La tabla exacta del documento de mobile del 11/11 no aparecio (ni en el repo ni
+  en Notion): esta es una propuesta para que mobile la ajuste.
+
+### Push (push.service.js)
+- Expo Push API (https://exp.host/--/api/v2/push/send), lotes de 100, timeout
+  PUSH_TIMEOUT_MS (5000), EXPO_ACCESS_TOKEN opcional. sound default, priority high.
+  DeviceNotRegistered en los tickets -> se borra el token. Nunca tira. Sin receipts
+  (seria un poller o un timer extra; no hace falta para el piloto).
+- PUSH_HABILITADO (default apagado) corta SOLO el envio: la alerta y alerta:nueva
+  salen igual. Con el apagado ni se leen los miembros.
+- Destinatarios en la PyME: dueño + miembros activos con VER_VIAJES efectivo
+  (permisosEfectivos; GESTIONAR incluye ver). Chofer: destinos.id_usuario_chofer del
+  emit (en viaje:desasignado es el ANTERIOR), si no el del viaje.
+- data = { tipo, id_viaje, id_organizacion, id_alerta?, id_serie? }.
+
+### Tokens — push_tokens
+- POST /api/auth/push-token { token, plataforma? } (verificarToken, cualquier rol):
+  upsert por token (un token es de UNA cuenta: si otra lo registra, pasa a ella;
+  P2002 de dos a la vez -> update), y se recortan a los PUSH_MAX_TOKENS_POR_USUARIO
+  (10) mas nuevos. DELETE /api/auth/push-token { token }: deleteMany por token Y
+  usuario (idempotente; uno ajeno no se toca). Borrar cuenta borra sus tokens en la
+  tx final.
+
+### Historial — alertas_organizacion + alertas_vistas
+- guardarAlerta valida el tipo, inserta y emite alerta:nueva a
+  organizacion:{id}:viajes (los mismos que pueden listarla).
+- GET /api/organizaciones/:id/alertas y PATCH .../alertas/vistas (VER_VIAJES).
+  "Vista" es POR USUARIO (fila en alertas_vistas). todas: true = INSERT ... SELECT
+  ... ON CONFLICT DO NOTHING; ids = solo los de ESTA PyME + createMany
+  skipDuplicates.
+- alertas_count en el viaje de la PyME (INCLUDE_VIAJE_PYME con _count).
+- Analytics: resumenAlertas (SQL crudo con fechaUtc y GROUPING SETS, sobre la
+  fecha de la ALERTA); ultimo_viaje_alertado solo con VER_VIAJES.
+
+### Recordatorios y por vencer — avisos-viaje.service.js, SIN pollers
+- Tres timers por viaje, armados por programarVencimientoInterno (crear, editar,
+  reasignar, serie y el barrido de arranque) y cortados por
+  cancelarAvisoVencimiento (rechazar, cancelar, iniciar, desvincular, admin):
+  RECORDATORIO_CONFIRMAR (fecha - RECORDATORIO_CONFIRMAR_MINUTOS, solo si sigue
+  ASIGNADO), VENTANA_ABIERTA (fecha - VENTANA_INICIO_ANTES_MINUTOS) y POR_VENCER
+  (fin de ventana - AVISO_POR_VENCER_MINUTOS -> emitirViajeInterno
+  'viaje:por_vencer' { estado, vence_en } a la PyME y al chofer).
+- Solo se arman momentos FUTUROS: tras un reinicio no se repite un aviso viejo.
+  Al disparar relee el viaje: si ya arranco o es final, nada; si todavia no toca
+  (lo editaron o desbordo setTimeout), se re-arma.
+- Misma limitacion de un solo proceso que el resto de los timers.
+
+### PENDIENTES
+- Mobile: revisar la tabla de avisos y los textos; registrar el token al abrir y
+  borrarlo al cerrar sesion; abrir el viaje con data.id_viaje.
+- Web: campanita con GET alertas / alerta:nueva / PATCH vistas, alertas_count y la
+  tarjeta de analytics.
+- Prender PUSH_HABILITADO en Railway staging cuando mobile tenga el build con
+  push; production despues.
+- Receipts de Expo, preferencias por usuario (silenciar tipos) y canal de Android
+  propio, si se piden.
+
 ## Cuentas: login con Google / Apple y borrar cuenta (Tarea 4)
 
 Sin cambios de schema. Archivos: src/controllers/auth.controller.js (registrar,
@@ -2063,8 +2169,8 @@ historial (dueño), paginado (page, limit <= 100). Revocar invitacion NO deja fi
   sin ninguno = sin_dato (fuera del total y del promedio). puntualidad sobre los
   iniciados (todo 0 sin iniciados, nunca null). duracion_promedio_min excluye peon
   no medido. flete_mas_caro / barato: id_viaje / origen / destino SOLO con
-  VER_VIAJES (sin el ni se consultan; claves ausentes). Alertas: no (llegan con
-  notificaciones). Forma exacta en API.md.
+  VER_VIAJES (sin el ni se consultan; claves ausentes). Alertas: resumenAlertas
+  (ver "Push y alertas"). Forma exacta en API.md.
 
 GUARDS VERIFICADOS REVIRTIENDOLOS:
 | Guard | Caso que se pone en rojo sin el |

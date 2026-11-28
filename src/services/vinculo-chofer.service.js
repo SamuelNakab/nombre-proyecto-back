@@ -7,7 +7,7 @@ import { registrarCambioEstado } from './historial-estado.service.js';
 import { cancelarAvisoVencimiento } from './vencimiento.service.js';
 import { limpiarViajeActivo } from './cancelacion.service.js';
 import { guardarMedicionParcial } from './medicion-real.service.js';
-import { emitirViajeInterno } from '../sockets/salas.js';
+import { emitirViajeInterno, avisarEventoInterno } from '../sockets/salas.js';
 import { ponerAlDia } from './cierre-automatico.service.js';
 
 // ─── Lecturas ────────────────────────────────────────────────────────────────
@@ -234,6 +234,17 @@ export async function desvincularChofer({ id_organizacion, id_conductor, actor, 
       );
     }
   }
+
+  // UN solo aviso (push / alerta) por desvinculacion, con la cuenta de viajes
+  // cancelados: los viaje:cancelado de arriba (causa DESVINCULACION) no generan
+  // uno cada uno (una serie son hasta 31). Al chofer si lo desvinculo la PyME; a
+  // la PyME si se fue el chofer.
+  const usuarioChofer = await prisma.conductor.findUnique({ where: { id_conductor }, select: { id_usuario: true } });
+  avisarEventoInterno(io, { id_organizacion, id_usuario_chofer: usuarioChofer?.id_usuario ?? null }, 'vinculo:cortado', {
+    id_organizacion,
+    origen: actor.origen,
+    viajes_cancelados: cancelados.length,
+  });
 
   return {
     viajes_cancelados: cancelados.map((v) => v.id_viaje),

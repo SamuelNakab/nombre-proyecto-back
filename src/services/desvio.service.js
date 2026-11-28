@@ -4,6 +4,7 @@ import prisma from '../config/prisma.js';
 import { guardarRuta } from './gps.service.js';
 import { calcularRuta } from './maps/index.js';
 import { recalcularEtaInmediato } from './eta-emisor.js';
+import { avisarEventoInterno } from '../sockets/salas.js';
 
 export function verificarDesvio(lat, lng, rutaPolilinea) {
   if (rutaPolilinea.length < 2) return { desviado: false, distancia_metros: 0 };
@@ -22,7 +23,10 @@ const cooldownSeg = () => parseInt(process.env.RUTA_RECALCULO_COOLDOWN_SEGUNDOS)
 // recalcula la ruta. Un ping de vuelta en ruta resetea el contador.
 // `salas`: a donde se emiten las alertas (viaje:{id} y, si es de una PyME, la de
 // viajes de la PyME y la personal del chofer). Ver salasTracking en sockets/salas.js.
-export async function manejarDesvio(io, id_viaje, lat, lng, ruta, salas = [`viaje:${id_viaje}`]) {
+// `contexto` (viaje de PyME): { id_organizacion, id_usuario_chofer }. El PRIMER
+// ping desviado de cada episodio (consecutivos === 1) va al historial de alertas
+// de la PyME y al push (notificaciones.service); los siguientes solo al socket.
+export async function manejarDesvio(io, id_viaje, lat, lng, ruta, salas = [`viaje:${id_viaje}`], contexto = null) {
   const desvio = verificarDesvio(lat, lng, ruta);
 
   if (!desvio.desviado) {
@@ -38,6 +42,13 @@ export async function manejarDesvio(io, id_viaje, lat, lng, ruta, salas = [`viaj
     distancia_metros: Math.round(desvio.distancia_metros),
     mensaje: `El conductor se desvio ${Math.round(desvio.distancia_metros)}m de la ruta`,
   });
+  if (contexto?.id_organizacion != null && consecutivos === 1) {
+    avisarEventoInterno(io, contexto, 'alerta:desvio', {
+      id_viaje,
+      id_organizacion: contexto.id_organizacion,
+      distancia_metros: Math.round(desvio.distancia_metros),
+    });
+  }
 
   // Solo recalculamos al 2do ping consecutivo desviado (un ping aislado puede
   // ser ruido GPS).

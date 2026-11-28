@@ -4241,6 +4241,7 @@ contados desde `desde` (con `desde` = día 1: 1-7, 8-14, 15-21, 22-28, 29-fin), 
   "feedback_pendiente": 4,
   "por_tipo_servicio": [ { "tipo_servicio": "LIVIANO", "solicitados": 30, "finalizados": 22, "km_real": 800.1, "gasto": 3100000 } ],
   "por_chofer": [ { "id_conductor": 4, "nombre": "Juan", "apellido": "Pérez", "solicitados": 20, "finalizados": 15, "km_real": 600.3, "gasto": 2500000 } ],
+  "alertas": { "total": 7, "viajes_con_alertas": 5, "por_tipo": { "VIAJE_RECHAZADO": 2, "DESVIO": 5 }, "ultimo_viaje_alertado": 1612 },
   "periodo_anterior": {
     "desde": "2026-10-02", "hasta": "2026-10-31",
     "total_gastado": 4700000, "costo_promedio": 168000, "solicitados": 38, "finalizados": 28, "cancelados": 6,
@@ -4273,7 +4274,11 @@ contados desde `desde` (con `desde` = día 1: 1-7, 8-14, 15-21, 22-28, 29-fin), 
 - `por_tipo_servicio`: `tipo_servicio: null` = no declarado. `por_chofer`: solo viajes con chofer.
 - `periodo_anterior`: el período de igual duración inmediatamente anterior; `null` en "Todo".
 - Antes de contar se ponen al día los viajes vencidos / colgados (como en las listas).
-- **Alertas**: todavía no. El backend no las guarda; llegan con la tarea de notificaciones.
+- **`alertas`** (desde el 27-11-2026, ver [Notificaciones push y alertas](#notificaciones-push-y-alertas-de-la-pyme-desde-el-27-11-2026)):
+  las alertas del historial cuya **fecha** cae en el rango.
+  `{ "total": 7, "viajes_con_alertas": 5, "por_tipo": { "VIAJE_RECHAZADO": 2, "DESVIO": 5 }, "ultimo_viaje_alertado": 1612 }`.
+  `por_tipo` solo trae los tipos con al menos una. `ultimo_viaje_alertado` (id del viaje de la alerta más
+  reciente, o `null`) **solo con `VER_VIAJES`** (o dueño); sin ese permiso la clave no viene.
 
 **Errores posibles:**
 | Status | Body | Causa |
@@ -4379,6 +4384,167 @@ queda como miembro con todos los permisos.
 | 403 | `{ "error": "Acceso denegado" }` | La cuenta no es `ADMIN` |
 | 404 | `{ "error": "PyME no encontrada" }` | La PyME no existe |
 | 409 | `{ "error": "La PyME cambió de dueño mientras se procesaba tu pedido" }` | Carrera con otra transferencia |
+
+---
+
+## Notificaciones push y alertas de la PyME (desde el 27-11-2026)
+
+Capacidad `push-alertas` en `/health`. Tres piezas:
+1. **Tokens de push** de Expo por usuario (varios celulares por cuenta).
+2. **Push** al chofer y a la PyME en cada evento del viaje (tabla de abajo).
+3. **Historial de alertas** de la PyME: lo que la PyME tiene que mirar o resolver queda guardado, con
+   "vista" **por usuario**, y llega en vivo por `alerta:nueva`.
+
+El envío de push tiene un interruptor: `PUSH_HABILITADO` (apagado por defecto). **Con el push apagado el
+historial se guarda igual** y `alerta:nueva` sale igual: web puede usarlo desde ya.
+
+### POST /api/auth/push-token
+
+Registra el token de Expo del celular. La app lo manda **cada vez que abre y al iniciar sesión** (si el
+token cambió, se actualiza solo).
+
+**Autenticación:** Requerida (cualquier rol).
+
+**Body:**
+```json
+{ "token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]", "plataforma": "android" }
+```
+- `token`: `ExponentPushToken[...]` o `ExpoPushToken[...]` (lo que da `getExpoPushTokenAsync`).
+- `plataforma` (opcional): `ios` | `android` | `web`.
+
+**Respuesta — 200:** `{ "registrado": true }`. Idempotente.
+- Un token es de **un** usuario: si otra cuenta lo registra en el mismo celular, pasa a esa cuenta.
+- Hasta `PUSH_MAX_TOKENS_POR_USUARIO` (10) celulares por cuenta: se borran los más viejos.
+- Si Expo responde que el token ya no existe (`DeviceNotRegistered`), el backend lo borra solo.
+
+**Errores:** `400 { "error": "token invalido: tiene que ser un ExponentPushToken[...] de Expo" }`,
+`400 { "error": "plataforma invalida: ios, android o web" }`, `401` sin token.
+
+### DELETE /api/auth/push-token
+
+Al **cerrar sesión**, para que ese celular deje de recibir los avisos de esa cuenta.
+
+**Body:** `{ "token": "ExponentPushToken[...]" }` → **200** `{ "eliminado": true }` (o `false` si no
+estaba o era de otra cuenta: no se toca). Borrar la cuenta (`DELETE /api/auth/cuenta`) borra todos sus
+tokens.
+
+### Formato del push
+
+```json
+{
+  "title": "Viaje rechazado",
+  "body": "Juan Perez rechazó el viaje del vie 04/12 10:00. Asignalo a otro chofer.",
+  "sound": "default",
+  "priority": "high",
+  "data": { "tipo": "VIAJE_RECHAZADO", "id_viaje": 457, "id_organizacion": 7, "id_alerta": 31 }
+}
+```
+- `data.tipo`: el tipo de aviso (columna "Tipo" de la tabla). `data.id_viaje` (o `null` en
+  `CHOFER_DESVINCULADO` / `DESVINCULADO`), `data.id_organizacion` siempre, `data.id_alerta` solo si quedó
+  en el historial, `data.id_serie` en `SERIE_ASIGNADA`. Al tocar la notificación, la app abre el viaje.
+- Textos con voseo, fecha y hora de Buenos Aires. **Nunca precios** (se ven en la pantalla bloqueada).
+- Nadie recibe push de su propia acción. En la PyME le llega al **dueño y a los miembros activos con
+  `VER_VIAJES`** (o `GESTIONAR_VIAJES`), en todos sus celulares.
+- Canal de Android: el default de Expo (si mobile quiere un `channelId` propio, se agrega).
+
+### Qué se avisa y a quién
+
+| Evento | Chofer (tipo) | PyME (tipo) | Historial |
+|---|---|---|---|
+| Viaje asignado (crear / reasignar) | `VIAJE_ASIGNADO` | — | — |
+| Serie asignada | `SERIE_ASIGNADA` (uno solo, con la cantidad) | — | — |
+| Viaje editado | `VIAJE_EDITADO` ("Volvé a confirmarlo" si estaba confirmado) | — | — |
+| Reasignado a otro chofer | `VIAJE_DESASIGNADO` (al chofer anterior) | — | — |
+| El chofer confirma | — | `VIAJE_CONFIRMADO` | — |
+| El chofer rechaza | — | `VIAJE_RECHAZADO` | sí |
+| El chofer inicia | — | `VIAJE_INICIADO` | — |
+| El chofer termina (sale de la última) | — | `VIAJE_FINALIZADO` | — |
+| Cancela el chofer | — | `VIAJE_CANCELADO_POR_CHOFER` | sí |
+| Cancela la PyME | `VIAJE_CANCELADO` | — | — |
+| Cancela Fleter (admin) | `VIAJE_CANCELADO` | `VIAJE_CANCELADO_POR_ADMIN` | sí |
+| El chofer se desvincula | — | `CHOFER_DESVINCULADO` (uno solo, con los viajes cancelados) | sí |
+| La PyME desvincula al chofer | `DESVINCULADO` (uno solo) | — | — |
+| La PyME finaliza el viaje | `VIAJE_CERRADO` | — | — |
+| Cierre automático de fin del día | `VIAJE_CERRADO` | `VIAJE_CERRADO_AUTOMATICO` | sí |
+| Se habilita el cierre manual | — | `CIERRE_HABILITADO` | sí |
+| Venció sin iniciarse | `VIAJE_VENCIDO` | `VIAJE_VENCIDO` | sí |
+| **Recordatorio**: sigue sin confirmar 2 h antes | `RECORDATORIO_CONFIRMAR` | — | — |
+| **Recordatorio**: abre la ventana de inicio | `VENTANA_ABIERTA` (o `RECORDATORIO_CONFIRMAR` si no confirmó) | — | — |
+| **Por vencer**: 30 min antes del fin de la ventana sin iniciar | — | `VIAJE_POR_VENCER` | sí |
+| Desvío de la ruta (una vez por episodio) | — | `DESVIO` | sí |
+| Parada larga fuera de las paradas (una vez por episodio) | — | `PARADA_LARGA` | sí |
+
+- La cancelación por desvinculación **no** manda un push por viaje: va uno solo (`CHOFER_DESVINCULADO` /
+  `DESVINCULADO`) con la cantidad.
+- Los recordatorios y el "por vencer" usan timers por viaje (como el vencimiento): se arman al crear,
+  editar y reasignar, se cortan al iniciar / cancelar / rechazar, y al reiniciar el server solo se
+  rearman los que todavía no pasaron (no se repiten). `RECORDATORIO_CONFIRMAR_MINUTOS` (120) y
+  `AVISO_POR_VENCER_MINUTOS` (30, antes del fin de la ventana = `ventana_inicio_hasta`).
+- Desvío: el primer ping desviado de cada episodio (volver a la ruta lo cierra). Parada larga: una vez por
+  detención (moverse la cierra).
+
+### WebSocket — `viaje:por_vencer`
+
+A la PyME (sala de viajes) y al chofer, 30 min antes de `ventana_inicio_hasta` si el viaje sigue
+`ASIGNADO` o `CONFIRMADO`:
+```json
+{ "id_viaje": 457, "id_organizacion": 7, "estado": "CONFIRMADO", "vence_en": "2026-12-04T14:30:00.000Z" }
+```
+
+### WebSocket — `alerta:nueva`
+
+A la sala de viajes de la PyME (dueño y `VER_VIAJES`) cada vez que se guarda una alerta. Mismo objeto que
+devuelve el listado:
+```json
+{
+  "id_alerta": 31, "id_organizacion": 7, "id_viaje": 457, "id_parada": null,
+  "tipo": "VIAJE_RECHAZADO",
+  "mensaje": "Juan Perez rechazó el viaje del vie 04/12 10:00. Asignalo a otro chofer.",
+  "datos": null, "fecha": "2026-12-03T18:02:11.000Z", "vista": false
+}
+```
+`datos`: `{ distancia_metros }` en `DESVIO`, `{ minutos_detenido }` en `PARADA_LARGA`,
+`{ vence_en, estado }` en `VIAJE_POR_VENCER`; `null` en el resto. El chofer **no** recibe alertas.
+
+### GET /api/organizaciones/:id/alertas
+
+El historial de alertas de la PyME, las más nuevas primero.
+
+**Autenticación:** Requerida — `VER_VIAJES` (o dueño).
+
+**Query:** `page` (1), `limit` (30, máximo 100), `solo_no_vistas` (`true` = las que **este usuario** no
+vio), `id_viaje`, `tipo` (uno de los tipos de la columna "Historial").
+
+**Respuesta — 200:**
+```json
+{ "alertas": [ { "id_alerta": 31, "tipo": "VIAJE_RECHAZADO", "mensaje": "...", "vista": false, "...": "..." } ],
+  "total": 12, "no_vistas": 3, "page": 1, "limit": 30 }
+```
+- `total`: con los filtros aplicados. `no_vistas`: las no vistas por este usuario en toda la PyME (para
+  el globito), sin filtros.
+- "Vista" es **por usuario**: que la vea el dueño no la marca para otro miembro.
+
+**Errores:** `400` query inválida, `403 "No tenés permiso para ver los viajes de esta PyME"`.
+
+### PATCH /api/organizaciones/:id/alertas/vistas
+
+**Autenticación:** Requerida — `VER_VIAJES` (o dueño).
+
+**Body:** `{ "ids": [31, 32] }` **o** `{ "todas": true }` (una de las dos).
+
+**Respuesta — 200:** `{ "marcadas": 2, "no_vistas": 1 }`. Idempotente; ids de otra PyME se ignoran.
+
+**Errores:** `400` sin `ids` ni `todas`, con las dos, o `ids` vacío.
+
+### `alertas_count` en el viaje
+
+Las listas, el detalle y las respuestas de crear / editar / reasignar del viaje **de la PyME** traen
+`alertas_count` (cuántas alertas tiene ese viaje). El chofer no lo recibe.
+
+### Alertas en analytics
+
+`GET /api/organizaciones/:id/analytics` suma `alertas` (ver esa sección), sobre la **fecha de la
+alerta** dentro del rango.
 
 ---
 
@@ -5928,6 +6094,8 @@ viajes**. El chofer recibe todo por su sala personal. Todos los payloads traen `
 | `parada:salida_detectada` (Tarea 5) | PyME + chofer | El GPS detectó la salida de una parada (una vez por parada). Ver [Detección de salida](#detección-de-salida-por-gps) |
 | `viaje:cierre_habilitado` (Tarea 5) | PyME | Se habilitó el cierre manual (por tiempo o por GPS), una vez por viaje |
 | `viaje:finalizado` (Tarea 5) | PyME + **chofer** | Desde la Tarea 5 también al chofer, con `cerrado_por`, `incompleto`, `paradas_no_visitadas` y `fecha_corte_precio` |
+| `viaje:por_vencer` (27-11-2026) | PyME + chofer | 30 min antes de `ventana_inicio_hasta` si sigue sin iniciar: `{ estado, vence_en }`. Ver [push y alertas](#websocket--viajepor_vencer) |
+| `alerta:nueva` (27-11-2026) | PyME | Se guardó una alerta en el historial. Ver [push y alertas](#websocket--alertanueva) |
 
 `viaje:asignado` y `viaje:vencido` tienen el mismo nombre que eventos del marketplace pero otro payload:
 en un viaje de PyME siempre traen `id_organizacion`.

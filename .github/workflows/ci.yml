@@ -50,12 +50,12 @@ jobs:
       - name: Esperar a que staging tenga el deploy nuevo
         run: |
           for i in $(seq 1 30); do
-            if curl -fsS "$TEST_API_URL/health" | grep -q '"contrato-mobile"'; then
+            if curl -fsS "$TEST_API_URL/health" | grep -q '"push-alertas"'; then
               echo "staging tiene el deploy nuevo"; exit 0
             fi
             echo "intento $i/30: staging todavia no tiene el deploy nuevo"; sleep 10
           done
-          echo "::error::staging no tiene el deploy nuevo (5 min sin capacidad contrato-mobile en /health)"
+          echo "::error::staging no tiene el deploy nuevo (5 min sin capacidad push-alertas en /health)"
           exit 1
         env:
           TEST_API_URL: ${{ secrets.TEST_API_URL }}

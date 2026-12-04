@@ -101,16 +101,16 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   (bandera + km con regreso + minutos, minimo por servicio, sin bloque de horas
   ni cobro fijo por parada); la v2 sigue para los viajes creados con ella y como
   rollback (PRECIO_VERSION_ACTIVA=2). Sin cambios de schema. Ver "Precio v3".
-- TAREA 4 — LOGIN CON GOOGLE / APPLE Y BORRAR CUENTA (26-11-2026, en develop):
+- TAREA 4 — LOGIN CON GOOGLE / APPLE Y BORRAR CUENTA (26-11-2026, en main el 04-12-2026):
   registro con token de Firebase (cualquier proveedor), 404 USUARIO_NO_REGISTRADO
   con el email, DELETE /api/auth/cuenta (anonimiza, borra en Firebase, desvincula
   al chofer, dueño unico -> PyME SUSPENDIDA) y el simulador borrando sus cuentas.
   Sin cambios de schema. Ver "Cuentas: login con Google / Apple y borrar cuenta".
-- CONTRATO CON MOBILE (27-11-2026, en develop): GET /api/config (sin auth),
+- CONTRATO CON MOBILE (27-11-2026, en main el 04-12-2026): GET /api/config (sin auth),
   ventana_inicio_desde / _hasta en el viaje interno y eta:actualizar / alerta:desvio
   / ruta:recalculada tambien al chofer. Sin cambios de schema. Ver "Contrato con
   mobile".
-- PUSH Y ALERTAS (27-11-2026, rama feature/push-alertas -> develop): tokens de
+- PUSH Y ALERTAS (27-11-2026, en main el 04-12-2026): tokens de
   Expo por usuario, push en cada evento del viaje de PyME (kill switch
   PUSH_HABILITADO, apagado), historial de alertas de la PyME con vista por
   usuario + alerta:nueva, recordatorios al chofer y viaje:por_vencer por timers
@@ -1515,6 +1515,8 @@ Capacidad 'push-alertas' en /health (el poll de e2e-staging la espera).
   tarjeta de analytics.
 - Prender PUSH_HABILITADO en Railway staging cuando mobile tenga el build con
   push; production despues.
+- db push de las 3 tablas: staging el 27-11-2026 y production el 04-12-2026
+  (Samuel, con el migrate diff revisado antes en cada base).
 - Receipts de Expo, preferencias por usuario (silenciar tipos) y canal de Android
   propio, si se piden.
 

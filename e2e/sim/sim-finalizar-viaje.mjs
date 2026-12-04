@@ -16,12 +16,20 @@
  *     { error, en_curso } desde los dos lados y no cancela nada (vista previa
  *     incluida).
  *
+ *   - Tarea 4 (login con Google / Apple y borrar cuenta): la PyME se registra
+ *     CON TOKEN (login previo -> 404 USUARIO_NO_REGISTRADO, registro sin email
+ *     ni contrasena, segundo registro -> 409 YA_REGISTRADO); el chofer, con
+ *     email + contrasena. Al final borra las DOS cuentas con DELETE
+ *     /api/auth/cuenta (la PyME, sin miembros, queda SUSPENDIDA).
+ *
  * No necesita token ni front: crea sus propias cuentas (una PyME y un chofer)
  * con emails `sim+...@fleter.test`, saca el token de Firebase por REST y hace
- * todo con fetch + socket.io. Lo que crea queda en la base (es caja negra: no
- * puede borrar usuarios); se cuenta y se borra con
- * `node scripts/restos.js --solo sim [--borrar]` desde la raíz del repo. Los
- * viajes que queden vivos si algo falla se cancelan al final.
+ * todo con fetch + socket.io. Al final cancela los viajes que hayan quedado
+ * vivos y BORRA sus dos cuentas por la API: en Firebase desaparecen y en la base
+ * quedan anonimizadas ("Usuario eliminado"), con la PyME suspendida, el vehiculo
+ * y los viajes (como cualquier cuenta borrada). `node scripts/restos.js --solo
+ * sim` ya no las cuenta (buscaba por el email sim+...); solo encuentra las de una
+ * corrida que se corto antes de borrarlas.
  *
  * Uso:
  *   node e2e/sim/sim-finalizar-viaje.mjs                                  # staging
@@ -139,6 +147,34 @@ const cerca = (p) => ({ lat: p.lat + 0.00018, lng: p.lng });
 /** ~1,1 km al norte: fuera del radio. */
 const lejos = (p) => ({ lat: p.lat + 0.01, lng: p.lng });
 
+const IDENTITY = "https://identitytoolkit.googleapis.com/v1/accounts";
+
+/** Firebase por REST (lo mismo que hace el SDK del front). */
+async function firebase(op, body) {
+  const res = await fetch(`${IDENTITY}:${op}?key=${FIREBASE_KEY}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return res.json();
+}
+
+async function loguear(email, contrasena) {
+  const data = await firebase("signInWithPassword", { email, password: contrasena, returnSecureToken: true });
+  if (!data.idToken) throw new Error(`No se pudo loguear ${email} en Firebase: ${JSON.stringify(data)}`);
+  return data.idToken;
+}
+
+// Las cuentas que se borran al final (DELETE /api/auth/cuenta).
+const cuentas = [];
+
+/**
+ * Dos caminos de registro, uno por cuenta, asi los dos quedan probados:
+ * - pyme: CON TOKEN (como el login con Google / Apple): el "front" crea la cuenta
+ *   en Firebase, el login del backend da 404 USUARIO_NO_REGISTRADO con el email,
+ *   y el registro va con Authorization y SIN email ni contrasena en el body.
+ * - chofer: el de siempre (email + contrasena; el backend crea la cuenta).
+ */
 async function crearCuenta(tipo) {
   const email = `sim+${tipo}-${sufijo}@fleter.test`;
   const contrasena = `Sim-${sufijo}`;
@@ -146,31 +182,68 @@ async function crearCuenta(tipo) {
     nombre: tipo === "pyme" ? "Pyme" : "Chofer",
     apellido: `Sim ${sufijo}`,
     dni: azar(8),
-    email,
-    contrasena,
   };
   const ruta = tipo === "pyme" ? "/api/auth/registro-cliente" : "/api/auth/registro-conductor";
-  // La licencia se sigue mandando: mientras LICENCIA_OPCIONAL no esté prendida
-  // en staging y production es obligatoria (y un conductor sin licencia rompe
-  // al Prisma viejo de production, la base es compartida).
+  // La licencia se sigue mandando: es obligatoria mientras LICENCIA_OPCIONAL no
+  // este prendida.
   if (tipo === "chofer") {
     body.nro_licencia = `LIC${sufijo}`;
     body.licencia_vencimiento = "2030-12-31T00:00:00.000Z";
   }
-  exigir(await api(null, "POST", ruta, body), 201, `registrar ${tipo}`);
 
-  const res = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_KEY}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: contrasena, returnSecureToken: true }),
-    },
-  );
-  const data = await res.json();
-  if (!data.idToken) throw new Error(`No se pudo loguear ${email} en Firebase: ${JSON.stringify(data)}`);
-  console.log(dim(`    ${tipo}: ${email} / ${contrasena}`));
-  return data.idToken;
+  let token;
+  if (tipo === "pyme") {
+    const alta = await firebase("signUp", { email, password: contrasena, returnSecureToken: true });
+    if (!alta.idToken) throw new Error(`No se pudo crear ${email} en Firebase: ${JSON.stringify(alta)}`);
+    token = alta.idToken;
+    cuentas.push({ tipo, email, contrasena });
+    const r = await api(token, "POST", "/api/auth/login");
+    check(
+      "login con una cuenta de Firebase sin registro → 404 USUARIO_NO_REGISTRADO con el email del token",
+      r.status === 404 && r.data?.codigo === "USUARIO_NO_REGISTRADO" && r.data?.email === email,
+      JSON.stringify(r.data),
+    );
+    exigir(await api(token, "POST", ruta, body), 201, `registrar ${tipo} con token`);
+    const otra = await api(token, "POST", ruta, body);
+    check("registrar dos veces con el mismo token → 409 YA_REGISTRADO", otra.status === 409 && otra.data?.codigo === "YA_REGISTRADO", JSON.stringify(otra.data));
+  } else {
+    exigir(await api(null, "POST", ruta, { ...body, email, contrasena }), 201, `registrar ${tipo}`);
+    cuentas.push({ tipo, email, contrasena });
+    token = await loguear(email, contrasena);
+  }
+  const yo = await api(token, "POST", "/api/auth/login");
+  check(`login del ${tipo} recien registrado → 200 con su email`, yo.status === 200 && yo.data?.email === email, JSON.stringify(yo.data));
+  console.log(dim(`    ${tipo}: ${email}`));
+  return token;
+}
+
+/**
+ * Al final: borra las dos cuentas por la API (primero el chofer, despues la PyME,
+ * que queda sin miembros -> SUSPENDIDA). Cada corrida ya no deja usuarios.
+ */
+async function borrarCuentas() {
+  console.log(bold("\nBorrar las cuentas"));
+  const orden = [...cuentas.filter((c) => c.tipo === "chofer"), ...cuentas.filter((c) => c.tipo !== "chofer")];
+  for (const c of orden) {
+    let token;
+    try {
+      token = await loguear(c.email, c.contrasena); // sesion recien iniciada (auth_time)
+    } catch (e) {
+      check(`borrar la cuenta del ${c.tipo}`, false, e.message);
+      continue;
+    }
+    const r = await api(token, "DELETE", "/api/auth/cuenta");
+    check(`DELETE /api/auth/cuenta del ${c.tipo} → 200`, r.status === 200, JSON.stringify(r.data));
+    if (c.tipo === "pyme" && estado.idOrg != null) {
+      check(
+        "el dueño único borra su cuenta → su PyME en pymes_suspendidas",
+        Array.isArray(r.data?.pymes_suspendidas) && r.data.pymes_suspendidas.includes(estado.idOrg),
+        JSON.stringify(r.data),
+      );
+    }
+    const despues = await firebase("signInWithPassword", { email: c.email, password: c.contrasena, returnSecureToken: true });
+    check(`la cuenta del ${c.tipo} ya no existe en Firebase`, !despues.idToken, JSON.stringify(despues.error?.message));
+  }
 }
 
 function conectar(token, nombre, eventos) {
@@ -206,7 +279,7 @@ async function manejar(socket, idViaje, a, b, pasos = 6) {
 }
 
 // Lo necesario para cancelar al final lo que quede vivo.
-const estado = { tPyme: null, idOrg: null, viajes: [], sockets: [] };
+const estado = { tPyme: null, idOrg: null, viajes: [], sockets: [], cfg: null };
 const FINALES = ["FINALIZADO", "CANCELADO", "RECHAZADO", "VENCIDO"];
 
 async function cancelarVivos() {
@@ -222,6 +295,22 @@ async function recorrido() {
   console.log(`Base: ${BASE}`);
   const salud = await fetch(`${BASE}/health`).then((r) => r.json());
   console.log(`Salud: ${salud.status} ${dim(JSON.stringify(salud.capacidades))}`);
+
+  // Pedido de mobile #8: los parametros de negocio, sin token.
+  const cfgRes = await fetch(`${BASE}/api/config`);
+  const cfg = await cfgRes.json().catch(() => null);
+  check(
+    "GET /api/config sin token → 200 con anticipación, ventana de inicio, radio, máximo de paradas y licencia",
+    cfgRes.status === 200 &&
+      Number.isFinite(cfg?.anticipacion_minima_minutos) &&
+      Number.isFinite(cfg?.ventana_inicio?.antes_minutos) &&
+      Number.isFinite(cfg?.ventana_inicio?.despues_minutos) &&
+      Number.isFinite(cfg?.radio_confirmacion_metros) &&
+      Number.isFinite(cfg?.max_paradas_por_viaje) &&
+      typeof cfg?.licencia_opcional === "boolean",
+    JSON.stringify(cfg),
+  );
+  estado.cfg = cfg;
 
   // ---- 1. Armado: PyME, chofer vinculado, vehículo ----
   console.log(bold("\n1. Armado"));
@@ -327,11 +416,23 @@ async function recorrido() {
 
   const asignado = await esperarEvento(eventosChofer, (e) => e.evento === "viaje:asignado" && e.data?.id_viaje === id);
   check("viaje:asignado al chofer trae el motivo", asignado?.data?.motivo === MOTIVO, JSON.stringify(asignado?.data ?? null)?.slice(0, 160));
+  // Pedido de mobile #5: la ventana de inicio = fecha_programada - antes / + despues (los de /api/config).
+  const ventanaOk = (v) => {
+    const c = estado.cfg?.ventana_inicio;
+    if (!v || !c || !v.ventana_inicio_desde || !v.ventana_inicio_hasta) return false;
+    const f = new Date(v.fecha_programada).getTime();
+    return (
+      new Date(v.ventana_inicio_desde).getTime() === f - c.antes_minutos * 60000 &&
+      new Date(v.ventana_inicio_hasta).getTime() === f + c.despues_minutos * 60000
+    );
+  };
+  check("viaje:asignado al chofer trae ventana_inicio_desde / _hasta coherentes con /api/config", ventanaOk(asignado?.data), JSON.stringify(asignado?.data ?? null)?.slice(0, 200));
 
   r = await api(tPyme, "GET", `${rutaViajes}/${id}`);
   check("detalle de la PyME → motivo y descripción", r.data?.motivo === MOTIVO && r.data?.descripcion === DESCRIPCION);
   r = await api(tChofer, "GET", `/api/choferes/viajes/${id}`);
   check("detalle del chofer → motivo y descripción, sin condiciones", r.data?.motivo === MOTIVO && r.data?.descripcion === DESCRIPCION && !("condiciones_requeridas" in (r.data ?? {})));
+  check("detalle del chofer → ventana_inicio_desde / _hasta", ventanaOk(r.data), JSON.stringify({ f: r.data?.fecha_programada, d: r.data?.ventana_inicio_desde, h: r.data?.ventana_inicio_hasta }));
   r = await api(tChofer, "GET", "/api/choferes/viajes?grupo=asignados");
   check("lista del chofer → motivo", Array.isArray(r.data) && r.data.find((v) => v.id_viaje === id)?.motivo === MOTIVO);
 
@@ -403,6 +504,13 @@ async function recorrido() {
 
   r = await api(tChofer, "POST", `/api/viajes/${id}/confirmar-parada`, { id_parada: p2.id_parada, ...cerca(PARADAS[1]) });
   check("confirmar la 2 a ~20 m → DESCARGANDO, viaje_finalizado false", r.status === 200 && r.data?.estado === "DESCARGANDO" && r.data?.viaje_finalizado === false);
+  // Pedido de mobile #5: el ETA tambien le llega al chofer (al confirmar se recalcula en el acto).
+  const etaChofer = await esperarEvento(eventosChofer, (e) => e.evento === "eta:actualizar" && e.data?.id_viaje === id, 15_000);
+  check(
+    "el chofer recibe eta:actualizar de su viaje (con proxima_parada_id y minutos_restantes)",
+    Boolean(etaChofer) && etaChofer.data.proxima_parada_id != null && Number.isFinite(etaChofer.data.minutos_restantes),
+    JSON.stringify(etaChofer?.data ?? null),
+  );
 
   console.log(bold("\n5. Parada 2 → parada 3 (la última)"));
   r = await api(tChofer, "POST", `/api/choferes/viajes/${id}/salir`);
@@ -525,21 +633,80 @@ async function recorrido() {
   );
   check("hubo mapa:actualizar (el GPS simulado llegó a la PyME)", nombres.includes("mapa:actualizar"));
 
-  console.log(`\nViajes ${id} (finalizado) y ${id2} (cancelado), PyME ${org.id_organizacion}.`);
+  // ---- 8. Push y alertas (capacidad 'push-alertas') ----
+  console.log(bold("\n8. Push y alertas"));
+  const tokenExpo = (quien) => `ExponentPushToken[sim-${quien}-${sufijo}]`;
+  for (const [quien, t] of [["pyme", tPyme], ["chofer", tChofer]]) {
+    r = await api(t, "POST", "/api/auth/push-token", { token: tokenExpo(quien), plataforma: "android" });
+    check(`POST /api/auth/push-token del ${quien} → 200 { registrado: true }`, r.status === 200 && r.data?.registrado === true, JSON.stringify(r.data));
+  }
+  r = await api(tChofer, "POST", "/api/auth/push-token", { token: tokenExpo("chofer"), plataforma: "android" });
+  check("registrar el mismo token dos veces → 200 (idempotente)", r.status === 200);
+  r = await api(tChofer, "POST", "/api/auth/push-token", { token: "fcm:no-es-de-expo" });
+  check("token que no es de Expo → 400", r.status === 400);
+  r = await api(tPyme, "DELETE", "/api/auth/push-token", { token: tokenExpo("chofer") });
+  check("borrar el token de OTRO usuario → 200 { eliminado: false } (no lo toca)", r.status === 200 && r.data?.eliminado === false, JSON.stringify(r.data));
+  r = await api(tPyme, "DELETE", "/api/auth/push-token", { token: tokenExpo("pyme") });
+  check("DELETE /api/auth/push-token (logout) → 200 { eliminado: true }", r.status === 200 && r.data?.eliminado === true, JSON.stringify(r.data));
+
+  // Un tercer viaje que el chofer rechaza: VIAJE_RECHAZADO en el historial de la PyME.
+  const fecha3 = new Date(Date.now() + 90 * 60_000).toISOString();
+  const viaje3 = exigir(await api(tPyme, "POST", rutaViajes, cuerpo({ fecha_programada: fecha3 })), 201, "crear el tercer viaje");
+  const id3 = viaje3.id_viaje;
+  estado.viajes.push(id3);
+  exigir(await api(tChofer, "POST", `/api/choferes/viajes/${id3}/rechazar`), 200, "rechazar el tercer viaje");
+  const nueva = await esperarEvento(eventosPyme, (e) => e.evento === "alerta:nueva" && e.data?.id_viaje === id3);
+  check(
+    "alerta:nueva a la sala de viajes de la PyME: tipo VIAJE_RECHAZADO, mensaje sin precio, vista false",
+    nueva?.data?.tipo === "VIAJE_RECHAZADO" && typeof nueva.data.mensaje === "string" && !/\$|precio/i.test(nueva.data.mensaje) && nueva.data.vista === false,
+    JSON.stringify(nueva?.data ?? null),
+  );
+  check("alerta:nueva NO le llega al chofer", !eventosChofer.some((e) => e.evento === "alerta:nueva"));
+  const rutaAlertas = `/api/organizaciones/${org.id_organizacion}/alertas`;
+  r = await api(tPyme, "GET", `${rutaAlertas}?id_viaje=${id3}`);
+  const alerta = r.data?.alertas?.[0];
+  check(
+    "GET alertas?id_viaje= → la alerta del rechazo, no vista, con total y no_vistas",
+    r.status === 200 && r.data.total === 1 && alerta?.tipo === "VIAJE_RECHAZADO" && alerta.vista === false && r.data.no_vistas >= 1,
+    JSON.stringify(r.data),
+  );
+  r = await api(tChofer, "GET", rutaAlertas);
+  check("el chofer no lee el historial de la PyME → 403", r.status === 403);
+  r = await api(tPyme, "GET", `${rutaViajes}/${id3}`);
+  check("el detalle del viaje trae alertas_count 1", r.status === 200 && r.data?.alertas_count === 1, JSON.stringify({ alertas_count: r.data?.alertas_count }));
+  r = await api(tPyme, "PATCH", `${rutaAlertas}/vistas`, { ids: [alerta?.id_alerta] });
+  check("PATCH alertas/vistas { ids } → marcadas 1", r.status === 200 && r.data?.marcadas === 1, JSON.stringify(r.data));
+  r = await api(tPyme, "PATCH", `${rutaAlertas}/vistas`, { todas: true });
+  check("PATCH alertas/vistas { todas: true } → no_vistas 0", r.status === 200 && r.data?.no_vistas === 0, JSON.stringify(r.data));
+  r = await api(tPyme, "GET", `${rutaAlertas}?solo_no_vistas=true`);
+  check("GET alertas?solo_no_vistas=true → vacío", r.status === 200 && r.data?.alertas?.length === 0 && r.data.no_vistas === 0, JSON.stringify(r.data));
+  r = await api(tPyme, "GET", `/api/organizaciones/${org.id_organizacion}/analytics`);
+  check(
+    "analytics trae alertas { total, viajes_con_alertas, por_tipo } con el rechazo",
+    r.status === 200 && r.data?.alertas?.total >= 1 && r.data.alertas.por_tipo?.VIAJE_RECHAZADO >= 1 && r.data.alertas.viajes_con_alertas >= 1,
+    JSON.stringify(r.data?.alertas ?? null),
+  );
+
+  console.log(`\nViajes ${id} (finalizado), ${id2} (cancelado) y ${id3} (rechazado), PyME ${org.id_organizacion}.`);
 }
 
-let codigo = 1;
+let cortado = false;
 try {
   await recorrido();
-  codigo = fallos === 0 ? 0 : 1;
-  console.log(fallos === 0 ? ok("Todo OK.") : bad(`${fallos} chequeo(s) fallaron.`));
 } catch (e) {
+  cortado = true;
   console.error(bad("\nCortado:"), e.message);
-  if (fallos > 0) console.log(bad(`${fallos} chequeo(s) fallaron antes del corte.`));
 } finally {
   // La base de staging la usan tambien el front, el e2e y las suites: no puede
-  // quedar un viaje vivo (hasta el 15-11-2026 era ademas la de production).
+  // quedar un viaje vivo. Despues se borran las cuentas (tambien si se corto).
   await cancelarVivos().catch((e) => console.error(bad("No se pudieron cancelar los viajes vivos:"), e.message));
   estado.sockets.forEach((s) => s.close());
+  await borrarCuentas().catch((e) => {
+    fallos++;
+    console.error(bad("No se pudieron borrar las cuentas:"), e.message);
+  });
 }
+const codigo = !cortado && fallos === 0 ? 0 : 1;
+if (codigo === 0) console.log(ok("Todo OK."));
+else if (fallos > 0) console.log(bad(`${fallos} chequeo(s) fallaron.`));
 process.exit(codigo);

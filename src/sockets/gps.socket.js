@@ -17,10 +17,12 @@ import {
   ESTADOS_TERMINALES,
   ESTADOS_EN_PARADA_INTERNO,
 } from '../services/estado-viaje.service.js';
-import { salasDeViaje, salaViajesOrganizacion } from './salas.js';
+import { salasDeViaje, salasTracking, salaViajesOrganizacion, avisarEventoInterno } from './salas.js';
 import { precioEnVivo } from '../services/precio.service.js';
 import { relimpiarSiCerrado } from '../services/cancelacion.service.js';
 import { reportarError } from '../config/sentry.js';
+import { radioConfirmacionMetros } from '../services/config-publica.js';
+import redis from '../config/redis.js';
 
 export function registrarHandlersGPS(socket, io) {
   socket.on('conductor:ubicacion', async (data) => {
@@ -99,6 +101,14 @@ export function registrarHandlersGPS(socket, io) {
       // tracking de todos sus viajes por su sala (por eso los payloads llevan
       // id_viaje).
       const salas = salasDeViaje(viaje);
+      // ETA, desvios y ruta recalculada: tambien al chofer (pedido de mobile #5).
+      // Quien manda el ping ES el chofer asignado (chequeado arriba).
+      const salasConChofer = salasTracking(viaje, socket.data.usuario.id_usuario);
+      // Para las alertas de la PyME (historial + push): solo viajes internos.
+      const contextoPyme =
+        viaje.id_organizacion !== null
+          ? { id_organizacion: viaje.id_organizacion, id_usuario_chofer: socket.data.usuario.id_usuario }
+          : null;
 
       // LLEGADA AL ORIGEN — la senial de la que sale la puntualidad.
       //
@@ -115,7 +125,7 @@ export function registrarHandlersGPS(socket, io) {
       // no una transicion formal.
       if (viaje.estado === 'EN_CAMINO_A_ORIGEN' && viaje.fecha_llegada_origen === null) {
         const origen = viaje.paradas[0];
-        const radio_metros = parseFloat(process.env.RADIO_CONFIRMACION_METROS || '50');
+        const radio_metros = radioConfirmacionMetros();
 
         if (origen && distanciaMetros(lat, lng, origen) <= radio_metros) {
           // Hora del SERVIDOR, no el timestamp del ping: el ping lo manda el
@@ -166,7 +176,7 @@ export function registrarHandlersGPS(socket, io) {
 
       // El viaje tiene GPS activo: arrancamos el emisor periodico de ETA
       // (idempotente — si ya corre, no hace nada). Se detiene al cerrar/cancelar.
-      iniciarEmisorEta(io, id_viaje, salas);
+      iniciarEmisorEta(io, id_viaje, salasConChofer);
 
       io.to(salas).emit('mapa:actualizar', {
         id_viaje,
@@ -206,7 +216,7 @@ export function registrarHandlersGPS(socket, io) {
         // Deteccion de desvio + recalculo de ruta (2 pings consecutivos
         // desviados con cooldown). Lee/escribe la ruta vigente en Redis.
         if (ruta) {
-          await manejarDesvio(io, id_viaje, lat, lng, ruta, salas);
+          await manejarDesvio(io, id_viaje, lat, lng, ruta, salasConChofer, contextoPyme);
         }
 
         const parada_result = await verificarParadaSospechosa(
@@ -217,7 +227,18 @@ export function registrarHandlersGPS(socket, io) {
             id_viaje,
             minutos_detenido: parada_result.minutos_detenido,
             mensaje: `El conductor lleva ${parada_result.minutos_detenido} minutos detenido`,
-          });
+          });          // Una alerta (historial + push) por episodio: la marca dura hasta que
+          // se vuelve a mover (verificarParadaSospechosa la borra) o 1 h.
+          if (contextoPyme) {
+            const primera = await redis.set(`gps:${id_viaje}:parada_alertada`, '1', 'EX', 3600, 'NX');
+            if (primera === 'OK') {
+              avisarEventoInterno(io, contextoPyme, 'alerta:parada', {
+                id_viaje,
+                id_organizacion: viaje.id_organizacion,
+                minutos_detenido: parada_result.minutos_detenido,
+              });
+            }
+          }
         }
       }
 

@@ -32,6 +32,55 @@ function crearVerificarToken({ checkRevoked = false } = {}) {
 export const verificarToken = crearVerificarToken();
 export const verificarTokenRevocable = crearVerificarToken({ checkRevoked: true });
 
+// Registro con token (login con Google / Apple / cualquier proveedor de
+// Firebase): el front crea la cuenta en Firebase y manda el ID token. Si NO hay
+// Authorization sigue el registro de siempre (email + contrasena en el body). Si
+// hay, el token tiene que ser valido (401 si no) y queda en req.tokenFirebase; el
+// usuario TODAVIA no existe en la base, por eso no pasa por cargarUsuario.
+export async function tokenFirebaseOpcional(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (authHeader == null || authHeader === '') return next();
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Token invalido o expirado' });
+  }
+  try {
+    req.tokenFirebase = await admin.auth().verifyIdToken(authHeader.slice(7));
+  } catch {
+    return res.status(401).json({ error: 'Token invalido o expirado' });
+  }
+  next();
+}
+
+// Re-autenticacion reciente para acciones irreversibles (borrar la cuenta):
+// auth_time del token (cuando el usuario puso la contrasena o eligio la cuenta de
+// Google / Apple, NO cuando se refresco el token) dentro de REAUTENTICAR_SEGUNDOS
+// (default 300). Si no, 401 { codigo: 'REAUTENTICAR' }: el front le pide que
+// vuelva a iniciar sesion y reintenta. Va despues de verificarToken*.
+export const CODIGO_REAUTENTICAR = 'REAUTENTICAR';
+
+export function reautenticarSegundos(env = process.env) {
+  const n = Number(env.REAUTENTICAR_SEGUNDOS);
+  return Number.isFinite(n) && n > 0 ? n : 300;
+}
+
+export function autenticacionReciente(decoded, ahoraMs = Date.now(), maxSeg = reautenticarSegundos()) {
+  const t = Number(decoded?.auth_time);
+  if (!Number.isFinite(t)) return false;
+  return ahoraMs / 1000 - t <= maxSeg;
+}
+
+export function requireAutenticacionReciente(req, res, next) {
+  if (!autenticacionReciente(req.tokenFirebase)) {
+    return res.status(401).json({
+      error: 'Por seguridad, volvé a iniciar sesión para confirmar que sos vos.',
+      codigo: CODIGO_REAUTENTICAR,
+    });
+  }
+  next();
+}
+
+export const CODIGO_USUARIO_NO_REGISTRADO = 'USUARIO_NO_REGISTRADO';
+
 async function cargarUsuario(decoded, req, res, next) {
   // Fuera del try del token: un error de la base va al manejador global (503 /
   // 500 y Sentry). Antes salia como "Token invalido o expirado", una caida de la
@@ -40,9 +89,16 @@ async function cargarUsuario(decoded, req, res, next) {
     where: { firebase_uid: decoded.uid },
   });
   if (!usuario) {
-    return res.status(404).json({ error: 'Usuario no registrado' });
+    // codigo + email: tras un login con Google / Apple el front sabe que tiene
+    // que mandar al usuario a completar el registro (con el token).
+    return res.status(404).json({
+      error: 'Usuario no registrado',
+      codigo: CODIGO_USUARIO_NO_REGISTRADO,
+      email: decoded.email ?? null,
+    });
   }
   req.usuario = usuario;
+  req.tokenFirebase = decoded;
   next();
 }
 

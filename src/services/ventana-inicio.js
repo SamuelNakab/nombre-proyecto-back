@@ -53,6 +53,18 @@ export function finVentanaInicio(fechaProgramada, despuesMinutos) {
   return new Date(new Date(fechaProgramada).getTime() + despuesMinutos * 60000);
 }
 
+// Pedido de mobile (#5): la ventana de inicio de un viaje como dos instantes,
+// para que la app muestre "podes iniciar de 9:00 a 11:30" y habilite el boton
+// sin calcularla por su cuenta. Mismos bordes que evaluarVentanaInicio
+// (inclusivos). null sin fecha_programada.
+export function ventanaInicioDelViaje(fechaProgramada, cfg = configVentana()) {
+  if (fechaProgramada == null) return { ventana_inicio_desde: null, ventana_inicio_hasta: null };
+  return {
+    ventana_inicio_desde: aperturaVentanaInicio(fechaProgramada, cfg.antes),
+    ventana_inicio_hasta: finVentanaInicio(fechaProgramada, cfg.despues),
+  };
+}
+
 // 'ANTES' | 'DENTRO' | 'DESPUES'. Los dos bordes son inclusivos: se puede
 // iniciar exactamente en la apertura y exactamente en el cierre.
 export function evaluarVentanaInicio(ahora, fechaProgramada, { antes, despues }) {

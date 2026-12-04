@@ -25,6 +25,7 @@ import { configPrecio } from '../config/precio.js';
 import { ZONA_HORARIA } from './serie-fechas.js';
 import { resolverRango, indiceBucket, formatearFecha } from './analytics-rango.js';
 import { fechaUtc } from './sql-fechas.js';
+import { resumenAlertas } from './alertas.service.js';
 
 const ESTADOS_INTERNOS = [
   'ASIGNADO',
@@ -344,12 +345,16 @@ export async function obtenerAnalytics({ io = null, id_organizacion, query, conD
   const { ini, fin } = rango;
   const iniConsulta = rango.anterior ? rango.anterior.ini : ini;
 
-  const [resumen, porDia, agrupaciones, fletes] = await Promise.all([
+  const [resumen, porDia, agrupaciones, fletes, alertas] = await Promise.all([
     prisma.$queryRaw(sqlResumen({ id_organizacion, ini, fin, iniConsulta, tarde, muyTarde, limiteFeedback })),
     prisma.$queryRaw(sqlPorDia({ id_organizacion, ini, fin })),
     prisma.$queryRaw(sqlAgrupaciones({ id_organizacion, ini, fin })),
     prisma.$queryRaw(sqlFletes({ id_organizacion, ini, fin, conDetalle })),
+    resumenAlertas(id_organizacion, ini, fin),
   ]);
 
-  return armarAnalytics({ id_organizacion, rango, resumen, porDia, agrupaciones, fletes });
+  // Alertas del rango (tarjeta "Servicio" de web), por la fecha de la alerta.
+  // ultimo_viaje_alertado trae un id_viaje: solo con VER_VIAJES (como los fletes).
+  if (!conDetalle) delete alertas.ultimo_viaje_alertado;
+  return { ...armarAnalytics({ id_organizacion, rango, resumen, porDia, agrupaciones, fletes }), alertas };
 }

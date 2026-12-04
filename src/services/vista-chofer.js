@@ -101,6 +101,9 @@ const CALCULADOS_CHOFER = [
   'duracion_descarga',
   'duracion_aproximacion_origen',
   'vencido',
+  // Pedido de mobile (#5): cuando puede iniciar.
+  'ventana_inicio_desde',
+  'ventana_inicio_hasta',
   'cierre',
   'remito_url',
   'ruta_planeada',

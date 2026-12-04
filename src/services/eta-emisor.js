@@ -11,8 +11,9 @@ import { reportarError } from '../config/sentry.js';
 const timers = new Map(); // id_viaje → intervalId
 const ultimaActividad = new Map(); // id_viaje → wall-clock ms del ultimo ping
 // Salas a las que se emite el ETA de cada viaje: viaje:{id} y, si el viaje es de
-// una PyME, organizacion:{id} (ver sockets/salas.js). Las pasa gps.socket en cada
-// ping; sin entrada se emite solo al room del viaje, como siempre.
+// una PyME, la de viajes de la PyME y la personal del chofer (salasTracking en
+// sockets/salas.js). Las pasa gps.socket en cada ping; sin entrada se emite solo
+// al room del viaje, como siempre.
 const salasPorViaje = new Map(); // id_viaje → string[]
 const salasDe = (id_viaje) => salasPorViaje.get(id_viaje) ?? [`viaje:${id_viaje}`];
 // Viajes sin paradas pendientes (el chofer ya llego a la ultima). calcularEtaConApi

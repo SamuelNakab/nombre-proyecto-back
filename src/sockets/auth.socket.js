@@ -44,6 +44,13 @@ function guardarCache(clave, entrada, ahora) {
   cache.set(clave, entrada);
 }
 
+// Al borrar una cuenta: sin esto, un reconnect con el MISMO token (todavia sin
+// vencer) entraria por la cache con la fila vieja del usuario sin tocar Firebase
+// ni la DB, hasta SOCKET_AUTH_CACHE_SEGUNDOS.
+export function olvidarUsuarioSocket(uid) {
+  for (const [k, v] of cache) if (v.uid === uid) cache.delete(k);
+}
+
 // Para los tests.
 export const tamanoCacheSocket = () => cache.size;
 export const vaciarCacheSocket = () => cache.clear();

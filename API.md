@@ -63,6 +63,38 @@ Verificación de estado del servidor. No requiere autenticación, **no toca la b
 
 ---
 
+## GET /api/config
+
+Desde el 27-11-2026 (pedido de mobile #8, capacidad `contrato-mobile` en `/health`). Los parámetros de
+negocio que la app necesita para validar y mostrar **antes** de llamar a la API. Salen de las **mismas**
+funciones con las que decide el backend, así que no se pueden desincronizar. Cambiar una variable en
+Railway se ve sin redeploy.
+
+**Autenticación:** No requerida. Va con el rate limit general. `Cache-Control: public, max-age=60`.
+
+**Respuesta — 200:**
+```json
+{
+  "anticipacion_minima_minutos": 60,
+  "ventana_inicio": { "antes_minutos": 60, "despues_minutos": 90 },
+  "radio_confirmacion_metros": 200,
+  "max_paradas_por_viaje": 10,
+  "licencia_opcional": false
+}
+```
+
+| Campo | Qué es | Variable |
+|---|---|---|
+| `anticipacion_minima_minutos` | Un viaje (o cada viaje de una serie) se crea con `fecha_programada` > ahora + esto | `ANTICIPACION_MINIMA_MINUTOS` (60) |
+| `ventana_inicio.antes_minutos` / `.despues_minutos` | El chofer puede iniciar desde `fecha_programada` − antes hasta + después; pasado eso, el viaje vence. Cada viaje ya trae `ventana_inicio_desde` / `_hasta` calculados | `VENTANA_INICIO_ANTES_MINUTOS` (60), `VENTANA_INICIO_DESPUES_MINUTOS` (90) |
+| `radio_confirmacion_metros` | Distancia máxima a la parada para iniciar (origen) y confirmar la llegada | `RADIO_CONFIRMACION_METROS` (50) |
+| `max_paradas_por_viaje` | Tope de paradas al crear, editar, en series y al estimar | `MAX_PARADAS_POR_VIAJE` (10) |
+| `licencia_opcional` | Si el registro de chofer puede ir sin licencia | `LICENCIA_OPCIONAL` (`false`) |
+
+No va en `/health`, que es para el monitoreo.
+
+---
+
 ## Errores, límites y CORS
 
 ### Formato de los errores
@@ -135,9 +167,14 @@ socket.on('connect_error', (err) => {
 
 ### POST /api/auth/registro-cliente
 
-Crea una cuenta de cliente. Firebase genera las credenciales, luego se persiste en la DB.
+Crea una cuenta de cliente. Dos caminos (ver [Registro con token](#registro-con-token-login-con-google--apple)):
+- **Sin** `Authorization`: el de siempre. El backend crea la cuenta en Firebase con `email` y
+  `contrasena` y después la persiste en la DB.
+- **Con** `Authorization: Bearer <ID token de Firebase>` (login con Google, Apple o cualquier proveedor
+  de Firebase): la cuenta de Firebase ya existe. `email` y `contrasena` **no se mandan** (si llegan se
+  ignoran): el email sale del token.
 
-**Autenticación:** No requerida
+**Autenticación:** No requerida (opcional: el token del registro con token)
 
 **Body:**
 ```json
@@ -172,17 +209,21 @@ Crea una cuenta de cliente. Firebase genera las credenciales, luego se persiste 
 | Status | Body | Causa |
 |--------|------|-------|
 | 400 | `{ "error": "mensaje de validación" }` | Campo faltante o inválido |
-| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado en Firebase |
+| 400 | `{ "error": "Tu cuenta no tiene email: iniciá sesión con otro método" }` | Registro con token: el token no trae email |
+| 401 | `{ "error": "Token invalido o expirado" }` | Registro con token: token inválido o vencido |
+| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado (en Firebase o en la DB) |
 | 409 | `{ "error": "El DNI ya esta registrado" }` | DNI duplicado en DB |
+| 409 | `{ "error": "Esta cuenta ya esta registrada", "codigo": "YA_REGISTRADO" }` | Registro con token: esa cuenta de Firebase ya tiene usuario |
 | 500 | `{ "error": "Internal Server Error" }` | Error inesperado |
 
 ---
 
 ### POST /api/auth/registro-conductor
 
-Crea una cuenta de conductor.
+Crea una cuenta de conductor. Los mismos dos caminos que `registro-cliente`: sin `Authorization`
+(email + contraseña) o con el token de Firebase (sin `email` ni `contrasena` en el body).
 
-**Autenticación:** No requerida
+**Autenticación:** No requerida (opcional: el token del registro con token)
 
 **Body:**
 ```json
@@ -217,8 +258,78 @@ acepta la licencia.
 | Status | Body | Causa |
 |--------|------|-------|
 | 400 | `{ "error": "mensaje de validación" }` | Campo faltante o inválido |
-| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado en Firebase |
+| 400 / 401 / 409 | ver `registro-cliente` | Registro con token (sin email, token inválido, `YA_REGISTRADO`) |
+| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado (en Firebase o en la DB) |
 | 409 | `{ "error": "El DNI ya esta registrado" }` | DNI duplicado en DB |
+
+---
+
+### Registro con token (login con Google / Apple)
+
+Desde el 26-11-2026 (capacidad `borrar-cuenta` en `/health`). Flujo del front y del mobile:
+
+1. El usuario entra con el SDK de Firebase (Google, Apple, email / contraseña, el que sea).
+2. `POST /api/auth/login` con el ID token. Si ya está registrado → 200 y sigue como siempre.
+3. Si no → **404** `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", "email": "..." }`.
+   El front lo manda a completar el registro (nombre, apellido, DNI, teléfono, y la licencia si es chofer;
+   el email viene precargado y no se edita).
+4. `POST /api/auth/registro-cliente` o `/registro-conductor` con el **mismo** token en `Authorization` y
+   el body sin `email` ni `contrasena` → 201. Después, login normal.
+
+- **Mismo email = misma cuenta.** Lo garantiza Firebase con "una cuenta por dirección de email" (el
+  default): Google, Apple y la contraseña del mismo email son el mismo usuario de Firebase (mismo uid), así
+  que entran al mismo usuario de Fleter. Apple con "ocultar mi email" da un email `@privaterelay.appleid.com`:
+  es otra cuenta.
+- El backend **no** borra la cuenta de Firebase si el registro con token falla (es del usuario: puede
+  corregir el DNI y reintentar con el mismo token).
+- El backend no exige `email_verified` (Google y Apple lo traen verificado; el registro con contraseña
+  nunca verificó el email).
+
+---
+
+### DELETE /api/auth/cuenta
+
+Borra la cuenta del usuario autenticado. **Inmediato e irreversible.** Lo exigen las tiendas (Apple y
+Google Play) para apps con registro.
+
+**Autenticación:** Requerida, con el token **no revocado** (se consulta a Firebase) y la sesión iniciada
+hace **5 minutos o menos** (`auth_time` del token; `REAUTENTICAR_SEGUNDOS`, default 300). Si no, el front
+le pide que vuelva a iniciar sesión (contraseña, Google o Apple) y reintenta.
+
+**Body:** Ninguno
+
+**Qué hace:**
+- **Chofer:** se desvincula de todas sus PyMEs (como `DELETE /api/choferes/mis-organizaciones/:id`: sus
+  viajes no iniciados se cancelan con causa `DESVINCULACION` y sus series pasan a `BORRADA`).
+- **Miembro de una PyME (no dueño):** se va de la PyME.
+- **Dueño único de su PyME:** la PyME queda **SUSPENDIDA y sin dueño** (los datos quedan): se revocan
+  sus códigos pendientes, se desvinculan sus choferes (con lo que se cancelan sus viajes no iniciados) y
+  se cancelan las series activas.
+- La cuenta de Firebase se **borra** y se cortan sus sockets. En la base el usuario queda **anonimizado**:
+  en los viajes, historiales y miembros aparece como `nombre: "Usuario"`, `apellido: "eliminado"`, sin
+  email, DNI, teléfono, licencia ni datos de empresa. Los viajes siguen en el historial de la PyME.
+
+**Respuesta exitosa — 200:**
+```json
+{
+  "mensaje": "Cuenta eliminada",
+  "viajes_cancelados": [120, 121],
+  "series_borradas": [4],
+  "pymes_suspendidas": [7]
+}
+```
+
+**Errores posibles (en este orden):**
+| Status | Body | Causa |
+|--------|------|-------|
+| 401 | `{ "error": "Token no proporcionado" }` / `{ "error": "Token invalido o expirado" }` | Sin token, vencido o revocado |
+| 404 | `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", ... }` | La cuenta no está registrada (o ya se borró) |
+| 401 | `{ "error": "Por seguridad, volvé a iniciar sesión para confirmar que sos vos.", "codigo": "REAUTENTICAR" }` | La sesión se inició hace más de 5 minutos |
+| 403 | `{ "error": "Esta cuenta no se puede borrar desde la app: escribinos a soporte." }` | ADMIN o GERENTE |
+| 409 | `{ "error": "Tenés un viaje en curso: terminalo antes de borrar tu cuenta.", "codigo": "VIAJE_EN_CURSO", "en_curso": 120 }` | Chofer con un viaje en curso |
+| 409 | `{ "error": "Sos el dueño de tu PyME y tiene otros miembros: transferí la propiedad antes de borrar tu cuenta.", "codigo": "DUENO_CON_MIEMBROS" }` | Dueño con otros miembros activos |
+| 409 | `{ "error": "Tu PyME tiene un viaje en curso: esperá a que termine o cancelalo antes de borrar tu cuenta.", "codigo": "VIAJE_EN_CURSO", "en_curso": 120 }` | Dueño único con un viaje en curso en la PyME |
+| 409 | `{ "error": "Algo cambió mientras se borraba tu cuenta: probá de nuevo." }` | Carrera (un código canjeado o dos DELETE a la vez) |
 
 ---
 
@@ -290,7 +401,7 @@ Verifica que el usuario autenticado por Firebase existe en la DB.
 |--------|------|-------|
 | 401 | `{ "error": "Token no proporcionado" }` | Header Authorization ausente |
 | 401 | `{ "error": "Token invalido o expirado" }` | JWT inválido o vencido |
-| 404 | `{ "error": "Usuario no registrado" }` | Token válido pero sin registro en DB |
+| 404 | `{ "error": "Usuario no registrado", "codigo": "USUARIO_NO_REGISTRADO", "email": "ana@gmail.com" }` | Token válido pero sin registro en DB (p. ej. primer login con Google / Apple): completar el registro con token. `email` = el del token (o `null`). Lo devuelve **cualquier** ruta autenticada |
 
 ---
 
@@ -1977,6 +2088,10 @@ socket.on('alerta:parada', (data) => {
 ---
 
 ### Evento: eta:actualizar
+
+> **Viaje de PyME (desde el 27-11-2026):** además de a la sala de viajes de la PyME, `eta:actualizar`,
+> `alerta:desvio` y `ruta:recalculada` le llegan al **chofer** por su sala personal (`usuario:{id}`). El
+> payload es el mismo.
 
 **Dirección:** servidor → room del viaje  
 **Quién lo recibe:** cliente y conductor  
@@ -4126,6 +4241,7 @@ contados desde `desde` (con `desde` = día 1: 1-7, 8-14, 15-21, 22-28, 29-fin), 
   "feedback_pendiente": 4,
   "por_tipo_servicio": [ { "tipo_servicio": "LIVIANO", "solicitados": 30, "finalizados": 22, "km_real": 800.1, "gasto": 3100000 } ],
   "por_chofer": [ { "id_conductor": 4, "nombre": "Juan", "apellido": "Pérez", "solicitados": 20, "finalizados": 15, "km_real": 600.3, "gasto": 2500000 } ],
+  "alertas": { "total": 7, "viajes_con_alertas": 5, "por_tipo": { "VIAJE_RECHAZADO": 2, "DESVIO": 5 }, "ultimo_viaje_alertado": 1612 },
   "periodo_anterior": {
     "desde": "2026-10-02", "hasta": "2026-10-31",
     "total_gastado": 4700000, "costo_promedio": 168000, "solicitados": 38, "finalizados": 28, "cancelados": 6,
@@ -4158,7 +4274,11 @@ contados desde `desde` (con `desde` = día 1: 1-7, 8-14, 15-21, 22-28, 29-fin), 
 - `por_tipo_servicio`: `tipo_servicio: null` = no declarado. `por_chofer`: solo viajes con chofer.
 - `periodo_anterior`: el período de igual duración inmediatamente anterior; `null` en "Todo".
 - Antes de contar se ponen al día los viajes vencidos / colgados (como en las listas).
-- **Alertas**: todavía no. El backend no las guarda; llegan con la tarea de notificaciones.
+- **`alertas`** (desde el 27-11-2026, ver [Notificaciones push y alertas](#notificaciones-push-y-alertas-de-la-pyme-desde-el-27-11-2026)):
+  las alertas del historial cuya **fecha** cae en el rango.
+  `{ "total": 7, "viajes_con_alertas": 5, "por_tipo": { "VIAJE_RECHAZADO": 2, "DESVIO": 5 }, "ultimo_viaje_alertado": 1612 }`.
+  `por_tipo` solo trae los tipos con al menos una. `ultimo_viaje_alertado` (id del viaje de la alerta más
+  reciente, o `null`) **solo con `VER_VIAJES`** (o dueño); sin ese permiso la clave no viene.
 
 **Errores posibles:**
 | Status | Body | Causa |
@@ -4264,6 +4384,167 @@ queda como miembro con todos los permisos.
 | 403 | `{ "error": "Acceso denegado" }` | La cuenta no es `ADMIN` |
 | 404 | `{ "error": "PyME no encontrada" }` | La PyME no existe |
 | 409 | `{ "error": "La PyME cambió de dueño mientras se procesaba tu pedido" }` | Carrera con otra transferencia |
+
+---
+
+## Notificaciones push y alertas de la PyME (desde el 27-11-2026)
+
+Capacidad `push-alertas` en `/health`. Tres piezas:
+1. **Tokens de push** de Expo por usuario (varios celulares por cuenta).
+2. **Push** al chofer y a la PyME en cada evento del viaje (tabla de abajo).
+3. **Historial de alertas** de la PyME: lo que la PyME tiene que mirar o resolver queda guardado, con
+   "vista" **por usuario**, y llega en vivo por `alerta:nueva`.
+
+El envío de push tiene un interruptor: `PUSH_HABILITADO` (apagado por defecto). **Con el push apagado el
+historial se guarda igual** y `alerta:nueva` sale igual: web puede usarlo desde ya.
+
+### POST /api/auth/push-token
+
+Registra el token de Expo del celular. La app lo manda **cada vez que abre y al iniciar sesión** (si el
+token cambió, se actualiza solo).
+
+**Autenticación:** Requerida (cualquier rol).
+
+**Body:**
+```json
+{ "token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]", "plataforma": "android" }
+```
+- `token`: `ExponentPushToken[...]` o `ExpoPushToken[...]` (lo que da `getExpoPushTokenAsync`).
+- `plataforma` (opcional): `ios` | `android` | `web`.
+
+**Respuesta — 200:** `{ "registrado": true }`. Idempotente.
+- Un token es de **un** usuario: si otra cuenta lo registra en el mismo celular, pasa a esa cuenta.
+- Hasta `PUSH_MAX_TOKENS_POR_USUARIO` (10) celulares por cuenta: se borran los más viejos.
+- Si Expo responde que el token ya no existe (`DeviceNotRegistered`), el backend lo borra solo.
+
+**Errores:** `400 { "error": "token invalido: tiene que ser un ExponentPushToken[...] de Expo" }`,
+`400 { "error": "plataforma invalida: ios, android o web" }`, `401` sin token.
+
+### DELETE /api/auth/push-token
+
+Al **cerrar sesión**, para que ese celular deje de recibir los avisos de esa cuenta.
+
+**Body:** `{ "token": "ExponentPushToken[...]" }` → **200** `{ "eliminado": true }` (o `false` si no
+estaba o era de otra cuenta: no se toca). Borrar la cuenta (`DELETE /api/auth/cuenta`) borra todos sus
+tokens.
+
+### Formato del push
+
+```json
+{
+  "title": "Viaje rechazado",
+  "body": "Juan Perez rechazó el viaje del vie 04/12 10:00. Asignalo a otro chofer.",
+  "sound": "default",
+  "priority": "high",
+  "data": { "tipo": "VIAJE_RECHAZADO", "id_viaje": 457, "id_organizacion": 7, "id_alerta": 31 }
+}
+```
+- `data.tipo`: el tipo de aviso (columna "Tipo" de la tabla). `data.id_viaje` (o `null` en
+  `CHOFER_DESVINCULADO` / `DESVINCULADO`), `data.id_organizacion` siempre, `data.id_alerta` solo si quedó
+  en el historial, `data.id_serie` en `SERIE_ASIGNADA`. Al tocar la notificación, la app abre el viaje.
+- Textos con voseo, fecha y hora de Buenos Aires. **Nunca precios** (se ven en la pantalla bloqueada).
+- Nadie recibe push de su propia acción. En la PyME le llega al **dueño y a los miembros activos con
+  `VER_VIAJES`** (o `GESTIONAR_VIAJES`), en todos sus celulares.
+- Canal de Android: el default de Expo (si mobile quiere un `channelId` propio, se agrega).
+
+### Qué se avisa y a quién
+
+| Evento | Chofer (tipo) | PyME (tipo) | Historial |
+|---|---|---|---|
+| Viaje asignado (crear / reasignar) | `VIAJE_ASIGNADO` | — | — |
+| Serie asignada | `SERIE_ASIGNADA` (uno solo, con la cantidad) | — | — |
+| Viaje editado | `VIAJE_EDITADO` ("Volvé a confirmarlo" si estaba confirmado) | — | — |
+| Reasignado a otro chofer | `VIAJE_DESASIGNADO` (al chofer anterior) | — | — |
+| El chofer confirma | — | `VIAJE_CONFIRMADO` | — |
+| El chofer rechaza | — | `VIAJE_RECHAZADO` | sí |
+| El chofer inicia | — | `VIAJE_INICIADO` | — |
+| El chofer termina (sale de la última) | — | `VIAJE_FINALIZADO` | — |
+| Cancela el chofer | — | `VIAJE_CANCELADO_POR_CHOFER` | sí |
+| Cancela la PyME | `VIAJE_CANCELADO` | — | — |
+| Cancela Fleter (admin) | `VIAJE_CANCELADO` | `VIAJE_CANCELADO_POR_ADMIN` | sí |
+| El chofer se desvincula | — | `CHOFER_DESVINCULADO` (uno solo, con los viajes cancelados) | sí |
+| La PyME desvincula al chofer | `DESVINCULADO` (uno solo) | — | — |
+| La PyME finaliza el viaje | `VIAJE_CERRADO` | — | — |
+| Cierre automático de fin del día | `VIAJE_CERRADO` | `VIAJE_CERRADO_AUTOMATICO` | sí |
+| Se habilita el cierre manual | — | `CIERRE_HABILITADO` | sí |
+| Venció sin iniciarse | `VIAJE_VENCIDO` | `VIAJE_VENCIDO` | sí |
+| **Recordatorio**: sigue sin confirmar 2 h antes | `RECORDATORIO_CONFIRMAR` | — | — |
+| **Recordatorio**: abre la ventana de inicio | `VENTANA_ABIERTA` (o `RECORDATORIO_CONFIRMAR` si no confirmó) | — | — |
+| **Por vencer**: 30 min antes del fin de la ventana sin iniciar | — | `VIAJE_POR_VENCER` | sí |
+| Desvío de la ruta (una vez por episodio) | — | `DESVIO` | sí |
+| Parada larga fuera de las paradas (una vez por episodio) | — | `PARADA_LARGA` | sí |
+
+- La cancelación por desvinculación **no** manda un push por viaje: va uno solo (`CHOFER_DESVINCULADO` /
+  `DESVINCULADO`) con la cantidad.
+- Los recordatorios y el "por vencer" usan timers por viaje (como el vencimiento): se arman al crear,
+  editar y reasignar, se cortan al iniciar / cancelar / rechazar, y al reiniciar el server solo se
+  rearman los que todavía no pasaron (no se repiten). `RECORDATORIO_CONFIRMAR_MINUTOS` (120) y
+  `AVISO_POR_VENCER_MINUTOS` (30, antes del fin de la ventana = `ventana_inicio_hasta`).
+- Desvío: el primer ping desviado de cada episodio (volver a la ruta lo cierra). Parada larga: una vez por
+  detención (moverse la cierra).
+
+### WebSocket — `viaje:por_vencer`
+
+A la PyME (sala de viajes) y al chofer, 30 min antes de `ventana_inicio_hasta` si el viaje sigue
+`ASIGNADO` o `CONFIRMADO`:
+```json
+{ "id_viaje": 457, "id_organizacion": 7, "estado": "CONFIRMADO", "vence_en": "2026-12-04T14:30:00.000Z" }
+```
+
+### WebSocket — `alerta:nueva`
+
+A la sala de viajes de la PyME (dueño y `VER_VIAJES`) cada vez que se guarda una alerta. Mismo objeto que
+devuelve el listado:
+```json
+{
+  "id_alerta": 31, "id_organizacion": 7, "id_viaje": 457, "id_parada": null,
+  "tipo": "VIAJE_RECHAZADO",
+  "mensaje": "Juan Perez rechazó el viaje del vie 04/12 10:00. Asignalo a otro chofer.",
+  "datos": null, "fecha": "2026-12-03T18:02:11.000Z", "vista": false
+}
+```
+`datos`: `{ distancia_metros }` en `DESVIO`, `{ minutos_detenido }` en `PARADA_LARGA`,
+`{ vence_en, estado }` en `VIAJE_POR_VENCER`; `null` en el resto. El chofer **no** recibe alertas.
+
+### GET /api/organizaciones/:id/alertas
+
+El historial de alertas de la PyME, las más nuevas primero.
+
+**Autenticación:** Requerida — `VER_VIAJES` (o dueño).
+
+**Query:** `page` (1), `limit` (30, máximo 100), `solo_no_vistas` (`true` = las que **este usuario** no
+vio), `id_viaje`, `tipo` (uno de los tipos de la columna "Historial").
+
+**Respuesta — 200:**
+```json
+{ "alertas": [ { "id_alerta": 31, "tipo": "VIAJE_RECHAZADO", "mensaje": "...", "vista": false, "...": "..." } ],
+  "total": 12, "no_vistas": 3, "page": 1, "limit": 30 }
+```
+- `total`: con los filtros aplicados. `no_vistas`: las no vistas por este usuario en toda la PyME (para
+  el globito), sin filtros.
+- "Vista" es **por usuario**: que la vea el dueño no la marca para otro miembro.
+
+**Errores:** `400` query inválida, `403 "No tenés permiso para ver los viajes de esta PyME"`.
+
+### PATCH /api/organizaciones/:id/alertas/vistas
+
+**Autenticación:** Requerida — `VER_VIAJES` (o dueño).
+
+**Body:** `{ "ids": [31, 32] }` **o** `{ "todas": true }` (una de las dos).
+
+**Respuesta — 200:** `{ "marcadas": 2, "no_vistas": 1 }`. Idempotente; ids de otra PyME se ignoran.
+
+**Errores:** `400` sin `ids` ni `todas`, con las dos, o `ids` vacío.
+
+### `alertas_count` en el viaje
+
+Las listas, el detalle y las respuestas de crear / editar / reasignar del viaje **de la PyME** traen
+`alertas_count` (cuántas alertas tiene ese viaje). El chofer no lo recibe.
+
+### Alertas en analytics
+
+`GET /api/organizaciones/:id/analytics` suma `alertas` (ver esa sección), sobre la **fecha de la
+alerta** dentro del rango.
 
 ---
 
@@ -4520,6 +4801,12 @@ viaje); el front ve `estado: "VENCIDO"` y `vencido: true`, y recibe `viaje:venci
   `duracion_descarga`, `duracion_aproximacion_origen` (siempre `0` en este ciclo: el viaje se inicia en
   el origen), `puntualidad_inicio` (contra `fecha_programada`, medida en la llegada al origen =
   el inicio), `vencido` y `remito_url` (solo `FINALIZADO`). El detalle suma `ruta_planeada`.
+- **`ventana_inicio_desde`** y **`ventana_inicio_hasta`** (ISO, desde el 27-11-2026, pedido de mobile
+  #5): entre cuándo y cuándo el chofer puede tocar **Iniciar** = `fecha_programada` −
+  `VENTANA_INICIO_ANTES_MINUTOS` y + `VENTANA_INICIO_DESPUES_MINUTOS` (los dos bordes incluidos). Pasado
+  `ventana_inicio_hasta`, un viaje `ASIGNADO` o `CONFIRMADO` vence. Vienen en las listas y el detalle de la
+  PyME y del chofer, y en `viaje:asignado`, `viaje:editado` y `serie:asignada`. La app no tiene que
+  calcularla: usá estos dos campos para mostrar "podés iniciar de 9:00 a 11:30" y habilitar el botón.
 - `historial_estados`: una fila por cambio de estado (`origen` `CLIENTE` = la PyME, `CONDUCTOR` = el
   chofer, `ADMIN`, `SISTEMA`).
 
@@ -5613,7 +5900,8 @@ El chofer inicia el viaje **en el origen**. `CONFIRMADO` → **`CARGANDO`** (dir
 `confirmar-parada`).
 
 Valida las dos cosas y, si fallan, el `400` dice cuál (o las dos):
-- estar dentro de la **ventana de inicio**;
+- estar dentro de la **ventana de inicio** (`ventana_inicio_desde` / `ventana_inicio_hasta` del viaje). Las
+  horas de los mensajes son `HH:MM` de Buenos Aires, en 24 h;
 - estar a ≤ `RADIO_CONFIRMACION_METROS` (50 m) de la **primera parada** (el origen).
 
 **Respuesta exitosa — 200** (real):
@@ -5641,6 +5929,7 @@ por parada con [`salir`](#post-apichoferesviajesidsalir) y
 | 400 | `{"error": "No podes iniciar el viaje: estas a 1112m del origen y debes estar a menos de 50m"}` | Lejos del origen |
 | 400 | `{"error": "No podes iniciar el viaje: el viaje solo puede iniciarse a partir de las 01:02; estas a 1112m del origen y debes estar a menos de 50m"}` | Las dos cosas |
 | 400 | `{"error": "La ventana para iniciar el viaje cerro a las 22:53; el viaje vencio"}` | La ventana cerró (el viaje queda `VENCIDO`) |
+| 400 | `{"error": "No podes iniciar el viaje: la ventana para iniciar el viaje cerro a las 11:30"}` | La ventana cerró justo mientras se procesaba (raro: normalmente el viaje ya vence antes y sale el `400` de arriba). Puede venir junto con la distancia, separado por `; ` |
 | 400 | `{ "error": "Tenes que confirmar el viaje (elegir el vehiculo) antes de iniciarlo" }` | Sigue `ASIGNADO` |
 | 404 | `{ "error": "Viaje no encontrado" }` | No es su viaje |
 | 409 | `{"error": "Ya tenes un viaje en curso (#2115): terminalo antes de iniciar otro"}` | El chofer ya tiene **otro** viaje en curso (de cualquier PyME o del marketplace). Va después de los `400` de estado y antes de la ventana y la proximidad. Dos `iniciar` a la vez del mismo chofer: arranca uno, el otro recibe este `409` |
@@ -5790,7 +6079,7 @@ viajes**. El chofer recibe todo por su sala personal. Todos los payloads traen `
 
 | Evento | Quién lo recibe | Cuándo |
 |---|---|---|
-| `viaje:asignado` | PyME + chofer | Al crear, y al chofer nuevo al reasignar. Trae `motivo` y `descripcion`; **no** trae `condiciones_requeridas` |
+| `viaje:asignado` | PyME + chofer | Al crear, y al chofer nuevo al reasignar. Trae `motivo`, `descripcion`, `ventana_inicio_desde` y `ventana_inicio_hasta`; **no** trae `condiciones_requeridas` |
 | `viaje:desasignado` | PyME + chofer anterior | Al reasignar |
 | `viaje:editado` | PyME + chofer | Al editar. `confirmacion_anulada: true` si estaba `CONFIRMADO` |
 | `viaje:confirmado` | PyME | El chofer confirma |
@@ -5798,12 +6087,15 @@ viajes**. El chofer recibe todo por su sala personal. Todos los payloads traen `
 | `viaje:iniciado`, `viaje:estado_cambiado`, `viaje:finalizado` | PyME | Iniciar, salir, confirmar parada, cierre. `estado_cambiado` trae `{ id_viaje, estado_anterior, estado_nuevo, id_parada }` (salir de la **última** no lo emite: solo `viaje:finalizado`); `finalizado` trae `estimado`, `real` y `paradas` |
 | `viaje:cancelado` | PyME + chofer | Cualquier cancelación. `causa`: `CHOFER` / `ORGANIZACION` / `ADMIN` / `DESVINCULACION` |
 | `viaje:vencido` | PyME + chofer | Pasó a `VENCIDO`. Trae `estado_anterior` |
-| `mapa:actualizar`, `costo:actualizar`, `eta:actualizar`, `alerta:desvio`, `alerta:parada`, `ruta:recalculada` | PyME | Tracking en vivo de sus viajes en curso |
+| `mapa:actualizar`, `costo:actualizar`, `alerta:parada` | PyME | Tracking en vivo de sus viajes en curso. El chofer no los recibe (la posición es la suya y no ve precios) |
+| `eta:actualizar`, `alerta:desvio`, `ruta:recalculada` | PyME + **chofer** | Tracking en vivo. Desde el 27-11-2026 (pedido de mobile #5) también al chofer por su sala personal: el tiempo hasta la próxima parada, el aviso de desvío y la ruta nueva para dibujar. Mismos payloads que en la [sección de GPS](#evento-etaactualizar) |
 | `serie:asignada` (Paso 4) | PyME + chofer | Al crear una serie: **un** evento con todos sus viajes. Ver [Series](#websocket--serieasignada-y-seriecancelada) |
 | `serie:cancelada` (Paso 4) | PyME | Al cancelar una serie (sus viajes no cambian) |
 | `parada:salida_detectada` (Tarea 5) | PyME + chofer | El GPS detectó la salida de una parada (una vez por parada). Ver [Detección de salida](#detección-de-salida-por-gps) |
 | `viaje:cierre_habilitado` (Tarea 5) | PyME | Se habilitó el cierre manual (por tiempo o por GPS), una vez por viaje |
 | `viaje:finalizado` (Tarea 5) | PyME + **chofer** | Desde la Tarea 5 también al chofer, con `cerrado_por`, `incompleto`, `paradas_no_visitadas` y `fecha_corte_precio` |
+| `viaje:por_vencer` (27-11-2026) | PyME + chofer | 30 min antes de `ventana_inicio_hasta` si sigue sin iniciar: `{ estado, vence_en }`. Ver [push y alertas](#websocket--viajepor_vencer) |
+| `alerta:nueva` (27-11-2026) | PyME | Se guardó una alerta en el historial. Ver [push y alertas](#websocket--alertanueva) |
 
 `viaje:asignado` y `viaje:vencido` tienen el mismo nombre que eventos del marketplace pero otro payload:
 en un viaje de PyME siempre traen `id_organizacion`.

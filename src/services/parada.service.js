@@ -40,6 +40,7 @@ export async function verificarParadaSospechosa(id_viaje, zona, velocidad_kmh, l
     return { sospechosa: false };
   }
 
-  await redis.del(`gps:${id_viaje}:pings_detenido`);
+  // Se movio: termina el episodio (la proxima parada larga vuelve a alertar).
+  await redis.del(`gps:${id_viaje}:pings_detenido`, `gps:${id_viaje}:parada_alertada`);
   return { sospechosa: false };
 }

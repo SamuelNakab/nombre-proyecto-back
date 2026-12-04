@@ -207,8 +207,8 @@ export const camposBase = {
 // redeploy de codigo.
 const ANTICIPACION_MINIMA_DEFAULT = 60;
 
-export function anticipacionMinimaMinutos() {
-  const valor = Number(process.env.ANTICIPACION_MINIMA_MINUTOS ?? ANTICIPACION_MINIMA_DEFAULT);
+export function anticipacionMinimaMinutos(env = process.env) {
+  const valor = Number(env.ANTICIPACION_MINIMA_MINUTOS ?? ANTICIPACION_MINIMA_DEFAULT);
   // Un valor basura (NaN) o negativo se ignora: sin este guard, NaN haria que
   // TODA comparacion diera false y no se pudiera crear ningun viaje.
   if (!Number.isFinite(valor) || valor < 0) return ANTICIPACION_MINIMA_DEFAULT;

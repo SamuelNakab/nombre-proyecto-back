@@ -10,6 +10,7 @@ import {
   reasignarDueno,
 } from '../controllers/admin.controller.js';
 import { datasetPrecios } from '../controllers/admin-precios.controller.js';
+import { listarOrganizaciones, obtenerSuscripcion, cambiarSuscripcion } from '../controllers/admin-suscripcion.controller.js';
 
 const router = Router();
 
@@ -29,5 +30,9 @@ router.get('/precios/dataset', datasetPrecios);
 // Dueño y permisos: el admin pone de dueño a un miembro ACTIVO (misma atomicidad
 // que transferir). Requisito: el requireRol('ADMIN') del router entero.
 router.put('/organizaciones/:id/dueno', reasignarDueno);
+// Suscripcion del piloto: buscar PyMEs, ver y cambiar su prueba / estado.
+router.get('/organizaciones', listarOrganizaciones);
+router.get('/organizaciones/:id/suscripcion', obtenerSuscripcion);
+router.put('/organizaciones/:id/suscripcion', cambiarSuscripcion);
 
 export default router;

@@ -2,6 +2,8 @@ import prisma from '../config/prisma.js';
 import { validarCuit } from './cuit.service.js';
 import { ErrorNegocio } from './error-negocio.js';
 import { OPCIONES_TX } from './tx-opciones.js';
+import { exigirSuscripcionOperativa, suscripcionAlDia, registrarHistorialSuscripcion } from './suscripcion.service.js';
+import { configSuscripcion, finDePrueba, resumenSuscripcion } from './suscripcion-reglas.js';
 import {
   bloquearOrganizacion,
   exigirDuenoEnTx,
@@ -67,13 +69,11 @@ export const MENSAJE_SUSPENDIDA_VIAJES = 'La PyME esta suspendida: no puede crea
 // 403 si la PyME esta SUSPENDIDA: no puede generar trabajo nuevo (crear, editar
 // y reasignar viajes; crear series; crear y editar lugares). Cancelar sigue
 // permitido. El mensaje lo elige el caller.
+// Desde la suscripcion del piloto tambien SUSPENDE en el acto a una PyME que paso
+// la gracia de su prueba / periodo (suspension perezosa, sin pollers), y el 403
+// suma { codigo, motivo, suscripcion }. Ver suscripcion.service.
 export async function exigirPymeOperativa(id_organizacion, mensaje = MENSAJE_SUSPENDIDA_VIAJES) {
-  const org = await prisma.organizacion.findUnique({
-    where: { id_organizacion },
-    select: { estado: true },
-  });
-  if (!org) throw new ErrorNegocio(404, 'PyME no encontrada');
-  if (org.estado === 'SUSPENDIDA') throw new ErrorNegocio(403, mensaje);
+  await exigirSuscripcionOperativa(id_organizacion, mensaje);
 }
 
 // Tira 409 si el usuario ya llego al tope de PyMEs activas. Con `db` = tx se
@@ -124,6 +124,8 @@ export function serializarOrganizacion(org, acceso, dueno) {
     es_dueno: acceso.es_dueno === true,
     mis_permisos: permisosEfectivos(acceso),
     mi_rol: rolDerivado(acceso.es_dueno === true),
+    // Suscripcion: lo ven todos los miembros (el cartel de "te quedan N dias").
+    suscripcion: resumenSuscripcion(org),
   };
   if (!acceso.es_dueno && !tienePermiso(acceso, PERMISOS.GESTIONAR_VIAJES)) return base;
   return {
@@ -161,10 +163,20 @@ export async function crearOrganizacion({ id_usuario, nombre, cuit, razon_social
         razon_social: razon_social ?? null,
         direccion: direccion ?? null,
         id_dueno: id_usuario,
+        // Suscripcion: arranca la prueba gratis (SUSCRIPCION_PRUEBA_DIAS, 30).
+        estado: 'TRIAL',
+        prueba_hasta: finDePrueba(new Date(), configSuscripcion()),
         miembros: {
           create: { id_usuario, rol: 'RESPONSABLE', permisos: [], permisos_actualizados_en: new Date() },
         },
       },
+    });
+    await registrarHistorialSuscripcion(tx, {
+      id_organizacion: creada.id_organizacion,
+      accion: 'PRUEBA_INICIADA',
+      estado_despues: 'TRIAL',
+      hasta_despues: creada.prueba_hasta,
+      id_actor: id_usuario,
     });
     await registrarHistorialPermiso(tx, {
       id_organizacion: creada.id_organizacion,
@@ -180,6 +192,7 @@ export async function crearOrganizacion({ id_usuario, nombre, cuit, razon_social
 }
 
 export async function obtenerOrganizacion(id_organizacion, acceso) {
+  await suscripcionAlDia(id_organizacion); // suspension perezosa antes de leer
   const org = await prisma.organizacion.findUnique({ where: { id_organizacion } });
   if (!org) throw new ErrorNegocio(404, 'PyME no encontrada');
   return serializarOrganizacion(org, acceso, await personaDe(prisma, org.id_dueno));
@@ -216,13 +229,16 @@ export async function organizacionActivaDe(id_usuario) {
   const m = await prisma.miembroOrganizacion.findFirst({
     where: { id_usuario, activo: true },
     orderBy: { fecha_alta: 'desc' },
-    include: { organizacion: { select: { id_organizacion: true, nombre: true, estado: true } } },
+    include: { organizacion: { select: { id_organizacion: true, nombre: true } } },
   });
   if (!m) return null;
   const acceso = await obtenerAcceso(m.id_organizacion, id_usuario);
   if (!acceso) return null;
+  const al = await suscripcionAlDia(m.id_organizacion);
   return {
     ...m.organizacion,
+    estado: al?.org.estado ?? null,
+    suscripcion: al?.suscripcion ?? null,
     rol: rolDerivado(acceso.es_dueno),
     es_dueno: acceso.es_dueno,
     mis_permisos: acceso.permisos,

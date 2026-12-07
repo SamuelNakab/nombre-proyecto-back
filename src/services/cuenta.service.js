@@ -7,6 +7,7 @@ import { OPCIONES_TX } from './tx-opciones.js';
 import { ESTADOS_EN_CURSO, ESTADOS_TERMINALES } from './estado-viaje.service.js';
 import { bloquearOrganizacion, registrarHistorialPermiso } from './acceso-organizacion.service.js';
 import { snapshotAcceso } from './permisos.js';
+import { registrarHistorialSuscripcion } from './suscripcion.service.js';
 import { desvincularChofer } from './vinculo-chofer.service.js';
 import { cancelarViajeOrganizacion } from './viaje-interno.service.js';
 import { ponerAlDia } from './cierre-automatico.service.js';
@@ -260,7 +261,13 @@ async function txFinal(usuario, id_conductor) {
         if (vinculos > 0) throw new ErrorNegocio(409, MENSAJES_CUENTA.CAMBIO_EN_CURSO);
         await tx.organizacion.update({
           where: { id_organizacion: m.id_organizacion },
-          data: { estado: 'SUSPENDIDA', id_dueno: null },
+          data: { estado: 'SUSPENDIDA', id_dueno: null, motivo_suspension: 'CUENTA_ELIMINADA', suspendida_en: new Date() },
+        });
+        await registrarHistorialSuscripcion(tx, {
+          id_organizacion: m.id_organizacion,
+          accion: 'CUENTA_ELIMINADA',
+          estado_despues: 'SUSPENDIDA',
+          id_actor: id_usuario,
         });
         suspendidas.push(m.id_organizacion);
       }

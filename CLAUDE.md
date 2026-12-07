@@ -121,6 +121,11 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   llegada / salida por parada, paradas no visitadas y quien cerro, acumulado GPS
   atomico (compare-and-set en Redis), version del commit en /health y CI con las
   acciones de Node 24. Sin cambios de schema. Ver "Pulido antes del piloto".
+- SUSCRIPCION DEL PILOTO (07-12-2026, rama feature/suscripcion-piloto): cada
+  PyME nueva arranca con 30 dias de prueba (prueba_hasta); el admin la extiende,
+  la activa (con o sin fecha) o la suspende. Vencida + 3 dias de gracia queda
+  SUSPENDIDA sola, al primer pedido que la mira (perezoso, sin pollers). Cambio
+  de schema ADITIVO (4 columnas + historial_suscripcion). Ver "Suscripcion".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -247,6 +252,14 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   migrate diff schema contra schema: solo CREATE TABLE, CREATE (UNIQUE) INDEX y
   las FKs de las tablas nuevas. Ningun enum (tipo y plataforma son TEXT validados
   en el codigo: un tipo nuevo no es un ALTER TYPE).
+- Suscripcion del piloto (07-12-2026): 4 columnas NULLABLE en organizaciones
+  (prueba_hasta, activa_hasta, motivo_suspension TEXT, suspendida_en) y la tabla
+  historial_suscripcion (indice (id_organizacion, fecha), FK a organizaciones ON
+  DELETE CASCADE; estado_antes / estado_despues usan el enum existente
+  EstadoOrganizacion, sin ALTER TYPE). Revisado con el migrate diff schema contra
+  schema: solo ADD COLUMN, CREATE TABLE, CREATE INDEX y la FK de la tabla nueva.
+  El Prisma viejo ignora las columnas nuevas. Pendiente: db push de Samuel en
+  staging (antes de develop) y en production (antes de main).
 - OJO con relajar un NOT NULL: es compatible para ESCRIBIR, pero el Prisma VIEJO
   TIRA al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios,
   que trae `conductor: true`). Hoy "Prisma viejo" = el proceso que sigue
@@ -1587,6 +1600,45 @@ Sin cambios de schema.
   es el release de Sentry.
 - CI: actions/checkout@v5 y actions/setup-node@v5 (Node 24 en el runner; el aviso
   de Node 20 deprecado desaparece).
+
+## Suscripcion (07-12-2026)
+
+Para el piloto: cuentas reales con prueba o habilitadas a mano. Sin cobro todavia
+(el pago por transferencia queda para el lanzamiento).
+
+- Reglas puras: src/services/suscripcion-reglas.js. Base de datos:
+  src/services/suscripcion.service.js. Admin: admin-suscripcion.controller.js.
+- Variables (opcionales): SUSCRIPCION_PRUEBA_DIAS=30, SUSCRIPCION_GRACIA_DIAS=3,
+  SUSCRIPCION_AVISO_DIAS=7.
+- Vencimiento: TRIAL mira prueba_hasta, ACTIVA mira activa_hasta. null = no vence
+  (las PyMEs creadas ANTES de esto quedan en TRIAL sin fecha: no vencen hasta que
+  el admin les ponga una). Desde el vencimiento hay GRACIA_DIAS en los que opera
+  igual (en_gracia true, aviso true); pasada la gracia queda SUSPENDIDA con
+  motivo VENCIMIENTO.
+- Suspension PEREZOSA: suspenderSiVencio la aplica cuando algo mira la PyME
+  (exigirPymeOperativa, GET /api/organizaciones/:id, /api/auth/me). updateMany
+  condicionado a estado + fechas LEIDAS: dos pedidos a la vez suspenden una vez
+  (1 sola fila VENCIDA; probado con 5 a la vez contra Postgres real) y un cambio
+  del admin en el medio gana. La lista del admin NO suspende (solo lee).
+- SUSPENDIDA = ve todo, no crea / edita / reasigna viajes, series ni lugares
+  (el mismo exigirPymeOperativa de siempre). Los viajes en curso terminan
+  normal; cancelar sigue permitido. El 403 ahora suma
+  { codigo: 'PYME_SUSPENDIDA', motivo, suscripcion } y el mensaje agrega el
+  porque entre parentesis (el texto de antes sigue siendo el prefijo).
+- motivo_suspension: VENCIMIENTO | ADMIN | CUENTA_ELIMINADA (borrar cuenta del
+  dueño unico ahora lo setea, con suspendida_en y su fila de historial).
+- Admin (router admin: token no revocado + ADMIN + ADMIN_PERMITIDOS):
+  GET /api/admin/organizaciones (?estado, ?q nombre o CUIT, ?page, ?limit),
+  GET /api/admin/organizaciones/:id/suscripcion (estado + historial),
+  PUT /api/admin/organizaciones/:id/suscripcion { estado, hasta?, nota? }.
+  hasta "AAAA-MM-DD" = fin de ese dia en Buenos Aires. TRIAL pide fecha futura;
+  ACTIVA sin fecha = sin vencimiento; SUSPENDIDA = motivo ADMIN. Reactivar una
+  PyME sin miembros activos -> 409. Emite organizacion:suscripcion_actualizada
+  a la sala de viajes de la PyME.
+- Historial: historial_suscripcion (PRUEBA_INICIADA, PRUEBA_EXTENDIDA, ACTIVADA,
+  SUSPENDIDA_ADMIN, VENCIDA, CUENTA_ELIMINADA), en la MISMA transaccion que el
+  cambio.
+- /health capacidad 'suscripcion' (el poll del CI la espera).
 
 ## Cuentas: login con Google / Apple y borrar cuenta (Tarea 4)
 

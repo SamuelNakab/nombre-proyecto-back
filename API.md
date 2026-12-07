@@ -3184,6 +3184,35 @@ viaje y al room personal del cliente (ver más abajo).
 
 ---
 
+### GET /api/admin/organizaciones
+
+Lista de PyMEs con su suscripción. Query: `estado` (`TRIAL` | `ACTIVA` | `SUSPENDIDA`), `q` (nombre o
+CUIT), `page` (1), `limit` (50, máx 100). Respuesta:
+`{ organizaciones: [{ id_organizacion, nombre, cuit, id_dueno, creado_en, miembros, choferes, viajes, suscripcion }], total, page, limit }`.
+Solo lee (no suspende a las vencidas: eso pasa cuando la PyME usa la app).
+
+### GET /api/admin/organizaciones/:id/suscripcion
+
+`{ id_organizacion, nombre, suscripcion, historial: [{ accion, estado_antes, estado_despues, hasta_antes, hasta_despues, id_actor, nota, fecha }] }`
+(últimas 50, la más nueva primero). 404 si no existe.
+
+### PUT /api/admin/organizaciones/:id/suscripcion
+
+```json
+{ "estado": "TRIAL", "hasta": "2027-01-31", "nota": "piloto Flores" }
+```
+- `estado` `TRIAL`: `hasta` obligatorio y futuro (extiende o reinicia la prueba).
+- `estado` `ACTIVA`: `hasta` opcional; sin `hasta` = sin vencimiento.
+- `estado` `SUSPENDIDA`: motivo `ADMIN`.
+- `hasta` `"AAAA-MM-DD"` = hasta el fin de ese día en Buenos Aires (también acepta un ISO completo).
+- Reactivar limpia la suspensión. Respuesta: `{ id_organizacion, suscripcion }`.
+
+| Status | Causa |
+|--------|-------|
+| 400 | estado desconocido, fecha inválida, TRIAL sin fecha o con fecha pasada |
+| 404 | PyME no encontrada |
+| 409 | Reactivar una PyME sin miembros activos (el dueño borró su cuenta) |
+
 ### WebSocket — Evento: viaje:cancelado_por_admin
 
 **Dirección:** servidor → room del viaje **y** room personal del cliente
@@ -3702,8 +3731,8 @@ Crea una PyME. Quien la crea queda como **dueño** en la misma operación.
 }
 ```
 - `cuit` vuelve **normalizado** (sin guiones ni espacios).
-- `estado`: `TRIAL` | `ACTIVA` | `SUSPENDIDA`. Toda PyME nueva arranca en `TRIAL`; todavía no hay
-  transiciones.
+- `estado`: `TRIAL` | `ACTIVA` | `SUSPENDIDA`. Toda PyME nueva arranca en `TRIAL` con 30 días de
+  prueba (`prueba_hasta`). Ver **Suscripción** abajo.
 
 **Errores posibles:**
 | Status | Body | Causa |
@@ -3717,6 +3746,35 @@ Crea una PyME. Quien la crea queda como **dueño** en la misma operación.
 | 409 | `{ "error": "Ya existe una PyME con ese CUIT" }` | Otra PyME tiene ese CUIT |
 
 ---
+
+### Suscripción de la PyME (07-12-2026)
+
+`GET /api/organizaciones/:id` y `GET /api/auth/me` (en `organizacion`) traen `suscripcion`. Lo ven
+todos los miembros (para el cartel de "te quedan N días"):
+
+```json
+"suscripcion": {
+  "estado": "TRIAL",
+  "vence_en": "2027-01-06T15:00:00.000Z",
+  "dias_restantes": 5,
+  "en_gracia": false,
+  "gracia_hasta": "2027-01-09T15:00:00.000Z",
+  "aviso": true,
+  "puede_operar": true,
+  "motivo_suspension": null,
+  "suspendida_en": null
+}
+```
+- `vence_en` `null` = no vence (PyMEs habilitadas sin fecha y las creadas antes de la suscripción).
+- `aviso` = mostrar el cartel (7 días antes o menos, y durante la gracia).
+- `en_gracia`: ya venció pero opera igual hasta `gracia_hasta` (3 días). Después queda `SUSPENDIDA`
+  con `motivo_suspension: "VENCIMIENTO"`.
+- `SUSPENDIDA`: `puede_operar: false`. Ve todo, pero crear / editar / reasignar viajes, crear
+  series y crear / editar lugares dan **403** con
+  `{ "error": "...", "codigo": "PYME_SUSPENDIDA", "motivo": "VENCIMIENTO" | "ADMIN" | "CUENTA_ELIMINADA", "suscripcion": {...} }`.
+  Los viajes en curso terminan normal y cancelar sigue permitido.
+- WebSocket `organizacion:suscripcion_actualizada` (sala de viajes de la PyME) cuando el admin la
+  cambia: `{ "id_organizacion": 3, "suscripcion": {...} }`.
 
 ### GET /api/organizaciones/:id
 

@@ -10,6 +10,7 @@ const db = vi.hoisted(() => {
     viaje: { findFirst: vi.fn(), findMany: vi.fn() },
     miembroOrganizacion: { findMany: vi.fn(), count: vi.fn(), update: vi.fn() },
     organizacion: { findUnique: vi.fn(), update: vi.fn() },
+    historialSuscripcion: { create: vi.fn() },
     invitacion: { updateMany: vi.fn() },
     serieViaje: { updateMany: vi.fn() },
     usuario: { updateMany: vi.fn() },
@@ -215,8 +216,9 @@ describe('miembro de una PyME', () => {
     expect(db.serieViaje.updateMany.mock.calls[0][0].where).toEqual({ id_organizacion: 3, estado: 'ACTIVA' });
     expect(db.organizacion.update).toHaveBeenCalledWith({
       where: { id_organizacion: 3 },
-      data: { estado: 'SUSPENDIDA', id_dueno: null },
+      data: { estado: 'SUSPENDIDA', id_dueno: null, motivo_suspension: 'CUENTA_ELIMINADA', suspendida_en: expect.any(Date) },
     });
+    expect(db.historialSuscripcion.create.mock.calls[0][0].data).toMatchObject({ id_organizacion: 3, accion: 'CUENTA_ELIMINADA', estado_despues: 'SUSPENDIDA' });
     expect(registrarHistorialPermiso.mock.calls[0][1].antes).toEqual({ es_dueno: true, permisos: expect.any(Array) });
     expect(r).toEqual({ viajes_cancelados: [11, 12], series_borradas: [2], pymes_suspendidas: [3] });
     expect(db.cliente.updateMany).toHaveBeenCalledWith({

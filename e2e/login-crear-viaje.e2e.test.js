@@ -77,6 +77,11 @@ describe('E2E: login y viaje interno de PyME contra staging', () => {
     expect(me.status).toBe(200);
     expect(me.data.organizacion?.id_organizacion).toBeTruthy();
     idOrganizacion = me.data.organizacion.id_organizacion;
+    // Suscripcion del piloto: /me y GET /:id la traen; la PyME de prueba opera.
+    expect(me.data.organizacion.suscripcion).toMatchObject({ puede_operar: true });
+    const org = await api('GET', `/api/organizaciones/${idOrganizacion}`);
+    expect(org.status).toBe(200);
+    expect(org.data.suscripcion?.estado).toMatch(/^(TRIAL|ACTIVA)$/);
 
     const choferes = await api('GET', `/api/organizaciones/${idOrganizacion}/choferes`);
     expect(choferes.status).toBe(200);

@@ -76,7 +76,7 @@ app.use(cors(corsConfig.express));
 // ETA / desvio / ruta recalculada tambien al chofer (pedidos de mobile del 11/11).
 // 'push-alertas': tokens de push, historial de alertas de la PyME, recordatorios
 // y viaje:por_vencer (notificaciones, 27-11-2026).
-const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3', 'datos-contraparte', 'borrar-cuenta', 'contrato-mobile', 'push-alertas'];
+const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-v3', 'datos-contraparte', 'borrar-cuenta', 'contrato-mobile', 'push-alertas', 'suscripcion'];
 
 // /health NO toca la base (UptimeRobot lo consulta cada 5 minutos y Neon tiene que
 // poder dormirse) y queda FUERA del rate limit. `version` = commit corto del deploy

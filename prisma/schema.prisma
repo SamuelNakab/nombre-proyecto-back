@@ -339,6 +339,15 @@ model Organizacion {
   // baja_por_id_usuario). null o con la membresia inactiva = huerfano: se
   // resuelve PEREZOSO (acceso-organizacion.service.js).
   id_dueno              Int?
+  // Suscripcion (Paso 5, 07-12-2026). prueba_hasta: fin de la prueba (TRIAL);
+  // null = sin fecha (PyMEs anteriores: no vencen hasta que el admin les ponga
+  // una). activa_hasta: fin del periodo pago (ACTIVA); null = sin vencimiento.
+  // motivo_suspension (TEXT validado en suscripcion-reglas.js, no enum):
+  // VENCIMIENTO | ADMIN | CUENTA_ELIMINADA. Ver "Suscripcion" en CLAUDE.md.
+  prueba_hasta          DateTime?
+  activa_hasta          DateTime?
+  motivo_suspension     String?
+  suspendida_en         DateTime?
   creado_en             DateTime           @default(now())
   actualizado_en        DateTime           @updatedAt
 
@@ -354,8 +363,32 @@ model Organizacion {
   historial_permisos HistorialPermisoOrganizacion[]
   // Back-relation (notificaciones, 27-11-2026), NO una columna.
   alertas            AlertaOrganizacion[]
+  // Back-relation (suscripcion, 07-12-2026), NO una columna.
+  historial_suscripcion HistorialSuscripcion[]
 
   @@map("organizaciones")
+}
+
+// Suscripcion (Paso 5, 07-12-2026): una fila por cada cambio de estado o de
+// fecha de la suscripcion de una PyME. accion (TEXT validado en
+// suscripcion-reglas.js): PRUEBA_INICIADA | PRUEBA_EXTENDIDA | ACTIVADA |
+// SUSPENDIDA_ADMIN | VENCIDA | CUENTA_ELIMINADA. id_actor null = el sistema.
+model HistorialSuscripcion {
+  id_historial    Int                 @id @default(autoincrement())
+  id_organizacion Int
+  accion          String
+  estado_antes    EstadoOrganizacion?
+  estado_despues  EstadoOrganizacion
+  hasta_antes     DateTime?
+  hasta_despues   DateTime?
+  id_actor        Int?
+  nota            String?
+  fecha           DateTime            @default(now())
+
+  organizacion Organizacion @relation(fields: [id_organizacion], references: [id_organizacion], onDelete: Cascade)
+
+  @@index([id_organizacion, fecha])
+  @@map("historial_suscripcion")
 }
 
 // ─────────────────────────────────────────────

@@ -8,6 +8,7 @@ import {
   obtenerEstadisticas,
   cancelarViaje,
   reasignarDueno,
+  regenerarRemito,
 } from '../controllers/admin.controller.js';
 import { datasetPrecios } from '../controllers/admin-precios.controller.js';
 import { listarOrganizaciones, obtenerSuscripcion, cambiarSuscripcion } from '../controllers/admin-suscripcion.controller.js';
@@ -25,6 +26,8 @@ router.get('/viajes', listarViajes);
 router.get('/viajes/:id', obtenerViaje);
 router.get('/estadisticas', obtenerEstadisticas);
 router.post('/viajes/:id/cancelar', cancelarViaje);
+// Si R2 fallo al cerrar el viaje (y los reintentos): vuelve a subir el remito.
+router.post('/viajes/:id/remito', regenerarRemito);
 // Precio v2: dataset para recalibrar (viajes v2 finalizados), JSON o CSV.
 router.get('/precios/dataset', datasetPrecios);
 // Dueño y permisos: el admin pone de dueño a un miembro ACTIVO (misma atomicidad

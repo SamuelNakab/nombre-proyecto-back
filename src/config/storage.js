@@ -19,5 +19,9 @@ export async function subirArchivo(buffer, nombreArchivo, tipoMime) {
       ContentType: tipoMime,
     })
   );
+  return urlPublica(nombreArchivo);
+}
+
+export function urlPublica(nombreArchivo) {
   return `${process.env.R2_PUBLIC_URL}/${nombreArchivo}`;
 }

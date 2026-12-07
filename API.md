@@ -3213,6 +3213,12 @@ Solo lee (no suspende a las vencidas: eso pasa cuando la PyME usa la app).
 | 404 | PyME no encontrada |
 | 409 | Reactivar una PyME sin miembros activos (el dueño borró su cuenta) |
 
+### POST /api/admin/viajes/:id/remito
+
+Vuelve a generar y subir el remito de un viaje `FINALIZADO` (por si R2 falló al cerrarlo y también
+los reintentos automáticos). Respuesta `{ id_viaje, remito_url }`. 409 si el viaje no está
+`FINALIZADO`, 502 si R2 vuelve a fallar.
+
 ### WebSocket — Evento: viaje:cancelado_por_admin
 
 **Dirección:** servidor → room del viaje **y** room personal del cliente

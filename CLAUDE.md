@@ -1601,6 +1601,14 @@ Sin cambios de schema.
 - CI: actions/checkout@v5 y actions/setup-node@v5 (Node 24 en el runner; el aviso
   de Node 20 deprecado desaparece).
 
+## Remito: el cierre no depende de R2 (07-12-2026)
+- Lo destapo el cambio de token de R2: con R2 rechazando, salir de la ultima
+  parada daba 500 con el viaje YA FINALIZADO y sin viaje:finalizado, metricas ni
+  limpieza (generarRemito tiraba en el medio del cierre).
+- Ahora cierre.service usa generarRemitoSeguro: si falla, Sentry + 3 reintentos
+  en segundo plano (10 s, 1 min, 5 min) y devuelve la URL fija remitos/{id}.pdf.
+  Si fallan todos: POST /api/admin/viajes/:id/remito lo regenera.
+
 ## Suscripcion (07-12-2026)
 
 Para el piloto: cuentas reales con prueba o habilitadas a mano. Sin cobro todavia

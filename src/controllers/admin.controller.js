@@ -23,6 +23,7 @@ import { reasignarDuenoAdmin } from '../services/organizacion.service.js';
 import { sincronizarSalasMiembro } from '../sockets/salas.js';
 import { responderErrorNegocio } from '../services/error-negocio.js';
 import { fechaUtc } from '../services/sql-fechas.js';
+import { generarRemito } from '../services/remito.service.js';
 
 // ─── Constantes ──────────────────────────────────────────────────────────────
 
@@ -604,5 +605,24 @@ export async function reasignarDueno(req, res) {
     return res.status(200).json({ mensaje: 'Dueño reasignado', ...r });
   } catch (err) {
     return responderErrorNegocio(res, err);
+  }
+}
+
+// POST /api/admin/viajes/:id/remito: vuelve a generar y subir el remito de un
+// viaje FINALIZADO (si R2 fallo al cerrar y tambien los reintentos). Sobrescribe
+// el PDF con los datos actuales.
+export async function regenerarRemito(req, res) {
+  const id_viaje = idParam(req.params.id);
+  if (!id_viaje) return res.status(400).json({ error: 'id de viaje invalido' });
+  const viaje = await prisma.viaje.findUnique({ where: { id_viaje }, select: { estado: true } });
+  if (!viaje) return res.status(404).json({ error: 'Viaje no encontrado' });
+  if (viaje.estado !== 'FINALIZADO') {
+    return res.status(409).json({ error: 'Solo los viajes FINALIZADO tienen remito' });
+  }
+  try {
+    return res.json({ id_viaje, remito_url: await generarRemito(id_viaje) });
+  } catch (err) {
+    console.error(`[admin] no se pudo regenerar el remito del viaje ${id_viaje}: ${err.message}`);
+    return res.status(502).json({ error: 'No se pudo subir el remito a R2', detalle: err.name ?? 'Error' });
   }
 }

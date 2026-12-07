@@ -1,6 +1,7 @@
 import PDFDocument from 'pdfkit';
 import prisma from '../config/prisma.js';
-import { subirArchivo } from '../config/storage.js';
+import { subirArchivo, urlPublica } from '../config/storage.js';
+import { reportarError } from '../config/sentry.js';
 
 export async function generarRemito(id_viaje) {
   const viaje = await prisma.viaje.findUnique({
@@ -16,9 +17,47 @@ export async function generarRemito(id_viaje) {
   });
 
   const buffer = await generarPDF(viaje);
-  const key = `remitos/${id_viaje}.pdf`;
-  const url = await subirArchivo(buffer, key, 'application/pdf');
+  const url = await subirArchivo(buffer, claveRemito(id_viaje), 'application/pdf');
   return url;
+}
+
+export const claveRemito = (id_viaje) => `remitos/${id_viaje}.pdf`;
+
+// Reintentos en segundo plano si R2 falla al cerrar (ms desde el fallo).
+export const REINTENTOS_REMITO_MS = Object.freeze([10_000, 60_000, 5 * 60_000]);
+
+// Para el CIERRE del viaje: si R2 (o el PDF) falla, el cierre NO se cae. Antes
+// el error subia y el chofer recibia 500 con el viaje ya FINALIZADO, sin
+// viaje:finalizado, metricas ni limpieza. Ahora: se reporta a Sentry, se
+// reintenta en segundo plano (REINTENTOS_REMITO_MS) y se devuelve la URL de
+// siempre (es fija: remitos/{id}.pdf), que anda en cuanto la subida sale. Si
+// fallan todos los reintentos: POST /api/admin/viajes/:id/remito lo regenera.
+export async function generarRemitoSeguro(id_viaje, { generar = generarRemito, demoras = REINTENTOS_REMITO_MS } = {}) {
+  try {
+    return await generar(id_viaje);
+  } catch (err) {
+    console.error(`[remito] fallo al generar el remito del viaje ${id_viaje}: ${err.message}`);
+    reportarError(err, { contexto: 'remito', tags: { id_viaje } });
+    reintentarRemito(id_viaje, generar, demoras, 0);
+    return urlPublica(claveRemito(id_viaje));
+  }
+}
+
+function reintentarRemito(id_viaje, generar, demoras, i) {
+  if (i >= demoras.length) {
+    console.error(`[remito] viaje ${id_viaje}: sin remito tras ${demoras.length} reintentos (regenerar desde el admin)`);
+    return;
+  }
+  const t = setTimeout(async () => {
+    try {
+      await generar(id_viaje);
+      console.log(`[remito] viaje ${id_viaje}: remito subido en el reintento ${i + 1}`);
+    } catch (err) {
+      console.error(`[remito] viaje ${id_viaje}: reintento ${i + 1} fallo: ${err.message}`);
+      reintentarRemito(id_viaje, generar, demoras, i + 1);
+    }
+  }, demoras[i]);
+  t.unref?.();
 }
 
 function formatFecha(date) {

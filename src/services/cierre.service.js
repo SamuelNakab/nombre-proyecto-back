@@ -1,6 +1,6 @@
 import prisma from '../config/prisma.js';
 import { obtenerAcumulado, limpiarGPS, medicionesHasta, ultimoPing, calidadGpsViaje } from './gps.service.js';
-import { generarRemito } from './remito.service.js';
+import { generarRemitoSeguro } from './remito.service.js';
 import { detenerEmisorEta } from './eta-emisor.js';
 import { cancelarAvisoVencimiento } from './vencimiento.service.js';
 import {
@@ -289,7 +289,8 @@ async function despuesDelCierre({
     fecha: fechaHistorial,
   });
 
-  const remito_url = await generarRemito(id_viaje);
+  // Si R2 falla, el cierre sigue (reintenta en segundo plano; ver remito.service).
+  const remito_url = await generarRemitoSeguro(id_viaje);
 
   // Relectura completa: el select de arriba no trae ni las paradas con sus
   // tiempos ni las columnas de manejo / peon. Una query extra, una sola vez por

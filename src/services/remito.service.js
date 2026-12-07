@@ -56,6 +56,60 @@ export function bloqueSolicitante(viaje) {
   return { titulo: 'CLIENTE', lineas };
 }
 
+function formatHora(date) {
+  if (!date) return null;
+  return new Date(date).toLocaleTimeString('es-AR', {
+    timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+}
+
+// Una parada en el remito: { titulo, detalle }. PURA.
+//   - Viaje INTERNO (ciclo por parada): ENTREGADA con la llegada y la salida
+//     (la salida detectada por GPS lo dice; una sin salida medida, "sin salida
+//     registrada"), NO VISITADA si el cierre automatico llego sin que el chofer
+//     pasara, si no PENDIENTE.
+//   - Legacy: como siempre (ENTREGADO + fecha de entrega, o PENDIENTE).
+// Sin simbolos: las fuentes estandar del PDF no tienen ✓ ni ○.
+export function lineaParada(p, interno) {
+  const titulo = `${p.orden}.  ${p.direccion}`;
+  if (!interno) {
+    const fecha = p.fecha_entrega ? `   ${formatFecha(p.fecha_entrega)}` : '';
+    return { titulo, detalle: `${p.estado === 'ENTREGADO' ? 'ENTREGADO' : 'PENDIENTE'}${fecha}` };
+  }
+  if (p.no_visitada) return { titulo, detalle: 'NO VISITADA (el viaje se cerró antes de llegar)' };
+  const llegada = p.llegada_real ?? p.fecha_entrega;
+  if (!llegada) return { titulo, detalle: 'PENDIENTE' };
+  const partes = [`ENTREGADA   Llegada ${formatHora(llegada)}`];
+  if (p.salida_real) {
+    partes.push(`Salida ${formatHora(p.salida_real)}${p.origen_salida === 'GPS' ? ' (detectada por GPS)' : ''}`);
+  } else if (p.salida_detectada) {
+    partes.push(`Salida ${formatHora(p.salida_detectada)} (detectada por GPS)`);
+  } else {
+    partes.push('sin salida registrada');
+  }
+  return { titulo, detalle: partes.join('  ·  ') };
+}
+
+const CERRADO_POR = {
+  CHOFER: 'el chofer, al salir de la última parada',
+  ORGANIZACION: 'la PyME',
+  AUTOMATICO: 'automáticamente, al terminar el día',
+};
+
+// Bloque de CIERRE del remito (solo viaje interno FINALIZADO). PURA. Quien lo
+// cerro, cuando termino la medicion y, si quedo incompleto, cuantas paradas no
+// se visitaron. null en legacy o sin cerrado_por (viajes anteriores a la Tarea 5).
+export function bloqueCierre(viaje) {
+  if (viaje.id_organizacion == null || !viaje.cerrado_por) return null;
+  const lineas = [`Cerrado por: ${CERRADO_POR[viaje.cerrado_por] ?? viaje.cerrado_por}`];
+  if (viaje.fecha_corte_precio) lineas.push(`Fin del viaje: ${formatFecha(viaje.fecha_corte_precio)}`);
+  const noVisitadas = (viaje.paradas ?? []).filter((p) => p.no_visitada).length;
+  if (noVisitadas > 0) {
+    lineas.push(`Viaje incompleto: ${noVisitadas} ${noVisitadas === 1 ? 'parada no visitada' : 'paradas no visitadas'}`);
+  }
+  return { lineas };
+}
+
 function formatPeso(n) {
   if (n == null) return '—';
   return '$' + Number(n).toFixed(2);
@@ -124,6 +178,13 @@ async function generarPDF(viaje) {
     }
     doc.moveDown(0.8);
 
+    // ── Motivo (viaje interno) ──
+    if (viaje.motivo) {
+      doc.fontSize(11).font('Helvetica-Bold').text('MOTIVO');
+      doc.fontSize(10).font('Helvetica').text(viaje.motivo);
+      doc.moveDown(0.8);
+    }
+
     // ── Descripcion ──
     if (viaje.descripcion) {
       doc.moveTo(50, doc.y).lineTo(50 + W, doc.y).stroke();
@@ -141,21 +202,27 @@ async function generarPDF(viaje) {
     doc.moveDown(0.3);
     doc.fontSize(10).font('Helvetica');
 
+    const interno = viaje.id_organizacion != null;
     for (const p of viaje.paradas) {
-      const estadoStr = p.estado === 'ENTREGADO' ? '✓ ENTREGADO' : '○ PENDIENTE';
-      const fechaStr = p.fecha_entrega ? formatFecha(p.fecha_entrega) : '';
-      doc.text(
-        `${p.orden}.  ${p.direccion}`,
-        { continued: false }
-      );
-      doc.fontSize(9).fillColor('#555555').text(
-        `     ${estadoStr}${fechaStr ? '   ' + fechaStr : ''}`,
-        { indent: 0 }
-      );
+      const linea = lineaParada(p, interno);
+      doc.text(linea.titulo, { continued: false });
+      doc.fontSize(9).fillColor(p.no_visitada ? '#A63B14' : '#555555').text(`     ${linea.detalle}`, { indent: 0 });
       doc.fillColor('#000000').fontSize(10);
       doc.moveDown(0.2);
     }
     doc.moveDown(0.5);
+
+    // ── Cierre (viaje interno): quien cerro y si quedo incompleto ──
+    const cierre = bloqueCierre(viaje);
+    if (cierre) {
+      doc.moveTo(50, doc.y).lineTo(50 + W, doc.y).stroke();
+      doc.moveDown(0.5);
+      doc.fontSize(11).font('Helvetica-Bold').text('CIERRE');
+      doc.moveDown(0.3);
+      doc.fontSize(10).font('Helvetica');
+      for (const l of cierre.lineas) doc.text(l);
+      doc.moveDown(0.5);
+    }
 
     // ── Desglose de costo (solo legacy: ver bloqueCosto) ──
     const costo = bloqueCosto(viaje);

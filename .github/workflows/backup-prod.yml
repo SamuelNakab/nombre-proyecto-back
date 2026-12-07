@@ -1,0 +1,118 @@
+name: Backup de prod
+
+# Copia diaria de la base de PRODUCTION fuera de Neon (el plan gratis de Neon
+# solo deja volver 6 horas atras). Cada noche: pg_dump -> restore de prueba en un
+# Postgres 18 efimero (si la copia no se puede restaurar, falla) -> cifrado ->
+# R2 (bucket propio de backups) -> borra las copias de mas de BACKUP_DIAS dias.
+# Si falla, GitHub le manda un mail a quien programo el workflow.
+#
+# Secrets (Settings -> Secrets and variables -> Actions). Sin PROD_DATABASE_URL
+# el job avisa y termina sin hacer nada:
+#   PROD_DATABASE_URL       string DIRECTO (sin -pooler) del branch main de Neon
+#   BACKUP_PASSPHRASE       frase para cifrar; sin ella NO se puede restaurar
+#   BACKUP_R2_ACCOUNT_ID    cuenta de Cloudflare
+#   BACKUP_R2_ACCESS_KEY_ID / BACKUP_R2_SECRET_ACCESS_KEY
+#                           token de R2 SOLO para el bucket de backups (lectura y escritura)
+#   BACKUP_R2_BUCKET        nombre del bucket (p. ej. fleter-backups)
+# Restaurar: CLAUDE.md, "Backups de produccion".
+
+on:
+  schedule:
+    - cron: '17 6 * * *' # 03:17 en Buenos Aires
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-prod
+  cancel-in-progress: false
+
+env:
+  BACKUP_DIAS: 30
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      verificacion:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: verificacion
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Chequear configuracion
+        id: config
+        run: |
+          if [ -z "$PROD_DATABASE_URL" ]; then
+            echo "::warning::Falta el secret PROD_DATABASE_URL: no se hizo la copia."
+            echo "listo=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for v in BACKUP_PASSPHRASE BACKUP_R2_ACCOUNT_ID BACKUP_R2_ACCESS_KEY_ID BACKUP_R2_SECRET_ACCESS_KEY BACKUP_R2_BUCKET; do
+            if [ -z "${!v}" ]; then echo "::error::Falta el secret $v"; exit 1; fi
+          done
+          case "$PROD_DATABASE_URL" in
+            *-pooler.*) echo "::error::PROD_DATABASE_URL tiene que ser el string DIRECTO (sin -pooler)"; exit 1 ;;
+          esac
+          echo "listo=true" >> "$GITHUB_OUTPUT"
+        env:
+          PROD_DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          BACKUP_R2_ACCOUNT_ID: ${{ secrets.BACKUP_R2_ACCOUNT_ID }}
+          BACKUP_R2_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          BACKUP_R2_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          BACKUP_R2_BUCKET: ${{ secrets.BACKUP_R2_BUCKET }}
+
+      - uses: actions/checkout@v5
+        if: steps.config.outputs.listo == 'true'
+
+      - name: Instalar cliente de Postgres 18
+        if: steps.config.outputs.listo == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-18
+          echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
+
+      - name: Copia y restore de prueba
+        if: steps.config.outputs.listo == 'true'
+        id: copia
+        run: scripts/backup/backup-db.sh
+        env:
+          DB_URL: ${{ secrets.PROD_DATABASE_URL }}
+          VERIFY_URL: postgresql://postgres:verificacion@localhost:5432/postgres
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          OUT_DIR: ${{ runner.temp }}/backup
+
+      - name: Subir a R2 y borrar las viejas
+        if: steps.config.outputs.listo == 'true'
+        run: |
+          destino="s3://$BACKUP_R2_BUCKET/prod"
+          archivo="${{ steps.copia.outputs.archivo }}"
+          aws s3 cp "$archivo" "$destino/$(basename "$archivo")" --endpoint-url "$ENDPOINT" --only-show-errors
+          echo "subida: $(basename "$archivo")"
+          limite="$(date -u -d "-$BACKUP_DIAS days" +%Y-%m-%d)"
+          aws s3 ls "$destino/" --endpoint-url "$ENDPOINT" | awk '{print $4}' | while read -r nombre; do
+            fecha="$(echo "$nombre" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -1)"
+            if [ -n "$fecha" ] && [[ "$fecha" < "$limite" ]]; then
+              aws s3 rm "$destino/$nombre" --endpoint-url "$ENDPOINT" --only-show-errors
+              echo "borrada (mas de $BACKUP_DIAS dias): $nombre"
+            fi
+          done
+          echo "copias guardadas: $(aws s3 ls "$destino/" --endpoint-url "$ENDPOINT" | wc -l)"
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          # R2 no acepta los checksums que la CLI de AWS manda por defecto desde 2025
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          BACKUP_R2_BUCKET: ${{ secrets.BACKUP_R2_BUCKET }}
+          ENDPOINT: https://${{ secrets.BACKUP_R2_ACCOUNT_ID }}.r2.cloudflarestorage.com

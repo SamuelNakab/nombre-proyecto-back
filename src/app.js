@@ -1,6 +1,7 @@
 import 'dotenv/config';
 // Sentry PRIMERO (despues de dotenv): no-op sin SENTRY_DSN. Ver config/sentry.js.
 import { instalarManejadoresProceso, reportarError } from './config/sentry.js';
+import { VERSION_CORTA } from './config/version.js';
 // Mensajes de validacion de Zod en español (customError global). Antes que las rutas.
 import './services/errores-validacion.js';
 import { createServer } from 'http';
@@ -79,13 +80,14 @@ const CAPACIDADES = ['viaje-interno', 'peajes-google', 'permisos-pyme', 'precio-
 
 // /health NO toca la base (UptimeRobot lo consulta cada 5 minutos y Neon tiene que
 // poder dormirse) y queda FUERA del rate limit. `version` = commit corto del deploy
-// (Railway inyecta RAILWAY_GIT_COMMIT_SHA), `uptime_segundos` = del proceso.
+// (config/version.js: RAILWAY_GIT_COMMIT_SHA o el .version que escribe el CI),
+// `uptime_segundos` = del proceso.
 app.get('/health', (_req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date(),
     capacidades: CAPACIDADES,
-    version: process.env.RAILWAY_GIT_COMMIT_SHA?.slice(0, 7) || null,
+    version: VERSION_CORTA,
     uptime_segundos: Math.round(process.uptime()),
   });
 });

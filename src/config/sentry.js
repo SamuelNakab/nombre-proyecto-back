@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import * as Sentry from '@sentry/node';
+import { VERSION } from './version.js';
 
 // Sentry, SOLO errores (Tarea 6). Va como segundo import de app.js (despues de
 // dotenv), antes que express.
@@ -32,7 +33,7 @@ export function inicializarSentry(env = process.env) {
   Sentry.init({
     dsn,
     environment: env.RAILWAY_ENVIRONMENT_NAME || env.NODE_ENV || 'local',
-    release: env.RAILWAY_GIT_COMMIT_SHA || undefined,
+    release: env.RAILWAY_GIT_COMMIT_SHA || VERSION || undefined,
     tracesSampleRate: 0,
     sendDefaultPii: false,
     registerEsmLoaderHooks: false,

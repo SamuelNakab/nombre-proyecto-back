@@ -24,14 +24,40 @@ export async function obtenerAcumulado(id_viaje) {
 
 const distanciaKm = (a, b) => turf.distance(a, b, { units: 'kilometers' });
 
+// Compare-and-set: escribe el acumulado nuevo SOLO si el guardado sigue siendo
+// el que se leyo (o sigue sin existir). Atomico en Redis (un script Lua).
+const CAS_ACUMULADO = `
+local actual = redis.call('GET', KEYS[1])
+if (actual == false and ARGV[1] == '') or actual == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2], 'EX', tonumber(ARGV[3]))
+  return 1
+end
+return 0`;
+const ACUMULADO_TTL_SEGUNDOS = 86400;
+export const ACUMULADO_REINTENTOS = 5;
+
 // El calculo es avanzarAcumulado (mediciones-gps.js, PURO): ignora los pings con
 // timestamp <= al ultimo procesado (ignorado: true, no escribe nada) y cuenta
 // pings y el mayor hueco entre pings.
+// ATOMICO: antes era GET + SET y dos pings casi simultaneos se pisaban (se perdia
+// el tramo de uno). Ahora lee, calcula en JS y escribe con compare-and-set; si
+// otro ping escribio en el medio, relee y recalcula sobre el valor nuevo (hasta
+// ACUMULADO_REINTENTOS veces; despues el ping se descarta con un log, como si
+// hubiera llegado tarde).
 export async function actualizarAcumulado(id_viaje, lat, lng, timestamp) {
-  const raw = await redis.get(`gps:${id_viaje}:acumulado`);
-  const r = avanzarAcumulado(raw ? JSON.parse(raw) : null, { lat, lng, timestamp }, distanciaKm);
-  if (!r.ignorado) {
-    await redis.set(`gps:${id_viaje}:acumulado`, JSON.stringify(r.nuevo), 'EX', 86400);
+  const key = `gps:${id_viaje}:acumulado`;
+  let r = null;
+  for (let intento = 1; intento <= ACUMULADO_REINTENTOS; intento++) {
+    const raw = await redis.get(key);
+    r = avanzarAcumulado(raw ? JSON.parse(raw) : null, { lat, lng, timestamp }, distanciaKm);
+    if (r.ignorado) break;
+    const escrito = await redis.eval(CAS_ACUMULADO, 1, key, raw ?? '', JSON.stringify(r.nuevo), ACUMULADO_TTL_SEGUNDOS);
+    if (Number(escrito) === 1) break;
+    if (intento === ACUMULADO_REINTENTOS) {
+      console.warn(`[gps] viaje ${id_viaje}: acumulado sin escribir tras ${intento} carreras; ping descartado`);
+      const previo = raw ? JSON.parse(raw) : null;
+      r = { nuevo: previo ?? r.nuevo, es_primer_ping: false, ignorado: true, distancia_delta: 0, tiempo_delta: 0 };
+    }
   }
   return {
     ...r.nuevo,

@@ -116,6 +116,11 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   usuario + alerta:nueva, recordatorios al chofer y viaje:por_vencer por timers
   (sin pollers), alertas_count en el viaje y alertas en analytics. 3 TABLAS
   NUEVAS. Ver "Push y alertas".
+- PULIDO ANTES DEL PILOTO (07-12-2026): backup diario de production fuera de
+  Neon (GitHub Actions -> R2, verificado restaurandolo), remito con motivo,
+  llegada / salida por parada, paradas no visitadas y quien cerro, acumulado GPS
+  atomico (compare-and-set en Redis), version del commit en /health y CI con las
+  acciones de Node 24. Sin cambios de schema. Ver "Pulido antes del piloto".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -1087,7 +1092,7 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-cierre-viaje.js):
 | deteccion: salida_real / salida_detectada null en el updateMany | 13 (orden FORZADO: el test toma el lock de la fila de la parada, los 3 pings que cumplen el umbral se encolan en el updateMany -> 3 parada:salida_detectada). Sin el lock la carrera no se ve: el primero escribe antes de que los otros lean |
 
 ### PENDIENTES
-- Remito: marcar las paradas no visitadas y quien cerro.
+- HECHO (07-12-2026): el remito marca las paradas no visitadas y quien cerro.
 - Precio en vivo (costo:actualizar / costo-acumulado) sigue creciendo mientras
   el viaje este abierto; el corte aplica al precio REAL. Congelarlo pasada la
   hora prevista, si se quiere.
@@ -1197,7 +1202,7 @@ desaparecio entre entornos. Ver los PENDIENTES de esta seccion.)
   marketplace no vuelve, el enum TipoCondicion y condicion_vehiculo. Las bases
   ya estan separadas (15-11-2026): se puede planificar, expand / contract y con
   autorizacion (Tarea 3 queda para Firebase y R2).
-- Motivo en el remito PDF, si se quiere.
+- HECHO (07-12-2026): motivo en el remito PDF.
 - HECHO en la Tarea 6: el `parsed.error.errors[0]` de conductores.controller
   (500 con un body invalido) y PUT /mis-vehiculos/undefined (500).
 
@@ -1353,7 +1358,8 @@ same-origin (no afecta a fetch con CORS; los remitos van por la URL publica de R
 
 ### /health
 Sin DB (UptimeRobot + Neon dormido) y fuera del rate limit. Suma `version`
-(RAILWAY_GIT_COMMIT_SHA corto, null en local) y `uptime_segundos`. capacidades
+(commit corto: RAILWAY_GIT_COMMIT_SHA o, desde el 07-12-2026, el archivo .version
+que escribe el CI antes de `railway up`; null en local) y `uptime_segundos`. capacidades
 igual. test-seguridad verifica que 5 GET /health no generan ni una prisma:query.
 
 ### Cuentas de admin
@@ -1519,6 +1525,68 @@ Capacidad 'push-alertas' en /health (el poll de e2e-staging la espera).
   (Samuel, con el migrate diff revisado antes en cada base).
 - Receipts de Expo, preferencias por usuario (silenciar tipos) y canal de Android
   propio, si se piden.
+
+## Pulido antes del piloto (07-12-2026)
+
+Sin cambios de schema.
+
+### Backups de produccion — .github/workflows/backup-prod.yml
+- Por que: el plan gratis de Neon solo deja volver 6 horas atras (history window)
+  y guarda 1 snapshot manual. Esto es una copia DIARIA fuera de Neon.
+- Cada dia a las 03:17 (Buenos Aires) y a mano (workflow_dispatch; corre desde la
+  rama por defecto, main): scripts/backup/backup-db.sh hace pg_dump -Fc (cliente
+  18 de PGDG) del branch main, lo RESTAURA en un Postgres 18 efimero (service
+  container) y chequea que esten usuarios / organizaciones / viajes / paradas y
+  al menos un usuario (el unico error tolerado del restore es `schema "public"
+  already exists`), lo cifra (openssl AES-256-CBC, PBKDF2 200000) y lo sube a R2
+  (prod/fleter-prod-<fecha>.dump.enc); borra las de mas de BACKUP_DIAS (30).
+- El repo es PUBLICO: los logs de Actions tambien. El script no imprime strings
+  de conexion ni conteos de filas (BACKUP_MOSTRAR_CONTEOS=1 solo a mano).
+- Secrets (los carga Samuel): PROD_DATABASE_URL (DIRECTO, sin -pooler; el job lo
+  rechaza con -pooler), BACKUP_PASSPHRASE, BACKUP_R2_ACCOUNT_ID,
+  BACKUP_R2_ACCESS_KEY_ID, BACKUP_R2_SECRET_ACCESS_KEY (token SOLO del bucket de
+  backups) y BACKUP_R2_BUCKET. Sin PROD_DATABASE_URL el job avisa y no hace nada.
+  Si falla, GitHub manda un mail.
+- Probado a mano contra un Postgres local (copia, restore, cifrado / descifrado,
+  base de prueba no vacia -> falla). La parte de R2 se prueba en la primera
+  corrida real.
+- RESTAURAR (nunca directo sobre main):
+  1. Bajar el archivo del bucket (dashboard de R2 -> prod/).
+  2. Descifrar (pide la frase):
+     `openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in X.dump.enc -out X.dump`
+  3. En Neon, crear una base vacia (o un branch nuevo) y restaurar con su string
+     DIRECTO: `pg_restore --no-owner --no-acl -d "<string>" X.dump`.
+  4. Revisar los datos y recien ahi decidir: apuntar Railway production a esa
+     base o copiar lo que falte. Antes de tocar production, avisar al equipo.
+
+### Remito
+- lineaParada (PURA): en un viaje interno cada parada dice ENTREGADA con la
+  llegada y la salida (hora de Buenos Aires; "detectada por GPS" si la salida es
+  la detectada; "sin salida registrada" si no se midio), NO VISITADA o PENDIENTE.
+  Legacy igual que antes. Se sacaron los simbolos ✓ / ○ (las fuentes estandar del
+  PDF no los tienen).
+- bloqueCierre (PURA, solo interno con cerrado_por): quien cerro (el chofer / la
+  PyME / automaticamente), el fin del viaje (fecha_corte_precio) y "Viaje
+  incompleto: N paradas no visitadas".
+- MOTIVO arriba de la descripcion. El remito interno sigue SIN precio.
+- Solo los remitos nuevos (los PDFs ya generados no se regeneran).
+
+### Acumulado GPS atomico — gps.service.actualizarAcumulado
+- Era GET + calculo + SET: dos pings casi simultaneos se pisaban y se perdia un
+  tramo. Ahora: GET -> avanzarAcumulado (la misma funcion PURA) -> script Lua de
+  compare-and-set (escribe solo si el valor sigue siendo el leido, o sigue sin
+  existir) -> si perdio, relee y recalcula, hasta ACUMULADO_REINTENTOS (5);
+  despues el ping se descarta con un log (como uno que llega tarde).
+- Probado contra un Redis real: 30 pares de pings simultaneos -> 61 de 61
+  contados. Con 40 a la vez (irreal) se descartan varios, como esta previsto.
+- gps-acumulado.test.js (Redis en memoria con el mismo contrato).
+
+### Version en /health y CI
+- config/version.js: RAILWAY_GIT_COMMIT_SHA o el archivo .version (el CI hace
+  `echo $GITHUB_SHA > .version` antes de `railway up`; no se commitea). Tambien
+  es el release de Sentry.
+- CI: actions/checkout@v5 y actions/setup-node@v5 (Node 24 en el runner; el aviso
+  de Node 20 deprecado desaparece).
 
 ## Cuentas: login con Google / Apple y borrar cuenta (Tarea 4)
 
@@ -1836,9 +1904,8 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js CASO 18 y unitarios):
   { id_usuario }).
 - Acumulado GPS (avanzarAcumulado, PURA en mediciones-gps.js): un ping con
   timestamp <= al ultimo procesado se IGNORA (antes restaba tiempo y sumaba el
-  zigzag). Cuenta pings y mayor_hueco_ms en el mismo JSON. Sigue siendo GET + SET
-  no atomico (dos pings simultaneos se pueden pisar; un celular manda cada varios
-  segundos).
+  zigzag). Cuenta pings y mayor_hueco_ms en el mismo JSON. Desde el 07-12-2026 la
+  escritura es ATOMICA (compare-and-set; ver "Pulido antes del piloto").
 
 ### Feedback del precio pagado (precios_pagados_viaje, 1:1 con el viaje)
 - PUT / GET /api/organizaciones/:id/viajes/:idViaje/precio-pagado y GET
@@ -1922,7 +1989,7 @@ GUARDS VERIFICADOS REVIRTIENDOLOS (test-precio-v2.js):
   de bases (15-11-2026): ya no hay codigo viejo de otro entorno sobre la misma base.
 - Usar metodo_cobro / parametros_cobro del vinculo (sigue pendiente del Paso 1).
 - HECHO (21-11-2026): los datos personales de la auditoria (legacy).
-- Hacer atomico el acumulado GPS (Lua) si los pings se vuelven mas frecuentes.
+- HECHO (07-12-2026): acumulado GPS atomico (compare-and-set con Lua).
 
 ## Precio v3
 

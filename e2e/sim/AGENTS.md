@@ -9,6 +9,7 @@ saca el token de Firebase por REST y simula la ubicación del chofer. Vive en `e
 
 | Archivo | Para qué |
 |---|---|
+| `sim-paralelo.mjs` | 3 PyMEs, 4 choferes y 4 viajes (2, 3, 5 y 2 paradas; dos de la misma PyME) recorridos A LA VEZ, con chequeo de aislamiento de eventos y datos entre PyMEs. Corre en CI solo si el commit dice `[paralelo]` (`npm run paralelo`). |
 | `sim-finalizar-viaje.mjs` | Recorrido completo en Node, con GPS por socket.io y escucha de eventos de la PyME y del chofer. **La prueba principal.** |
 | `postman/fleter-finalizar-viaje.postman_collection.json` | El mismo recorrido por REST (sin GPS), con tests en cada request. |
 | `CONTRATO-FINALIZAR.md` | Extracto del contrato de la API: lo que se verifica. |

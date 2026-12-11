@@ -82,6 +82,18 @@ jobs:
         env:
           FLETER_API: ${{ secrets.TEST_API_URL }}
           FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
+      # Varios viajes a la vez (3 PyMEs, 4 choferes, 4 viajes de 2 a 5 paradas).
+      # Solo si el mensaje del commit dice [paralelo]: gasta llamadas a Google.
+      - name: Simulador de viajes en paralelo (contra staging)
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[paralelo]') }}
+        working-directory: e2e/sim
+        timeout-minutes: 10
+        run: |
+          npm ci --omit=dev
+          npm run paralelo
+        env:
+          FLETER_API: ${{ secrets.TEST_API_URL }}
+          FIREBASE_WEB_API_KEY: ${{ secrets.FIREBASE_WEB_API_KEY }}
 
   deploy-production:
     needs: quality

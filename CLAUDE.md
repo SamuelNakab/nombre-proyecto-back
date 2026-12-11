@@ -1672,6 +1672,13 @@ cuenta.service.test.js, auth.middleware.test.js.
   Google y Apple lo traen verificado).
 - El P2002 ahora dice que campo choco (mensajeDuplicado: firebase_uid / email /
   dni). El gerente (dormido) no cambio.
+- 11-12-2026 (pedido de web): el 201 del registro suma nombre, apellido, email y
+  rol (lo mismo que /login). Sin token, si Firebase ya tiene el email y la base
+  NO: 409 COMPLETAR_REGISTRO ("inicia sesion con ese metodo y completa el
+  registro"; conflictoEmailSinToken). Nunca se le pone contrasena a esa cuenta
+  desde el backend (seria quedarse con la cuenta de otro). El endpoint aparte que
+  pidio web (registro-cliente-google) no hace falta: registro-cliente con token
+  ya acepta cualquier proveedor.
 - Cualquier ruta con verificarToken*: usuario inexistente -> 404 { error,
   codigo: 'USUARIO_NO_REGISTRADO', email } (antes sin codigo ni email); y deja
   req.tokenFirebase (el token decodificado) ademas de req.usuario.

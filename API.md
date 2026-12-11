@@ -201,9 +201,15 @@ Crea una cuenta de cliente. Dos caminos (ver [Registro con token](#registro-con-
 ```json
 {
   "mensaje": "Registrado correctamente",
-  "id_usuario": 1
+  "id_usuario": 1,
+  "nombre": "Ana",
+  "apellido": "Gomez",
+  "email": "ana@gmail.com",
+  "rol": "CLIENTE"
 }
 ```
+Desde el 11-12-2026 trae también lo mismo que `POST /api/auth/login` (`nombre`, `apellido`, `email`,
+`rol`): el front entra directo, sin otra llamada. Vale para `registro-cliente` y `registro-conductor`.
 
 **Errores posibles:**
 | Status | Body | Causa |
@@ -211,7 +217,8 @@ Crea una cuenta de cliente. Dos caminos (ver [Registro con token](#registro-con-
 | 400 | `{ "error": "mensaje de validación" }` | Campo faltante o inválido |
 | 400 | `{ "error": "Tu cuenta no tiene email: iniciá sesión con otro método" }` | Registro con token: el token no trae email |
 | 401 | `{ "error": "Token invalido o expirado" }` | Registro con token: token inválido o vencido |
-| 409 | `{ "error": "El email ya esta registrado" }` | Email duplicado (en Firebase o en la DB) |
+| 409 | `{ "error": "El email ya esta registrado", "codigo": "YA_REGISTRADO" }` | Sin token: ese email ya tiene usuario en la DB |
+| 409 | `{ "error": "Ya tenés una cuenta con este email (por ejemplo, con Google). Iniciá sesión con ese método para completar tu registro.", "codigo": "COMPLETAR_REGISTRO" }` | Sin token: el email existe en Firebase pero NO en la DB (entró con Google y no completó el registro, o un registro que falló a la mitad). El front lo manda a iniciar sesión con ese método y completar el registro con token. La cuenta no se toca |
 | 409 | `{ "error": "El DNI ya esta registrado" }` | DNI duplicado en DB |
 | 409 | `{ "error": "Esta cuenta ya esta registrada", "codigo": "YA_REGISTRADO" }` | Registro con token: esa cuenta de Firebase ya tiene usuario |
 | 500 | `{ "error": "Internal Server Error" }` | Error inesperado |

@@ -102,6 +102,25 @@ export function mensajeDuplicado(err) {
   return { error: 'El DNI ya esta registrado' };
 }
 
+// Registro SIN token con un email que Firebase ya tiene (11-12-2026). Si la base
+// no tiene a nadie con ese email, la cuenta quedo SOLO en Firebase (entro con
+// Google y no completo el registro, o un registro del front que fallo a la
+// mitad): se le dice que inicie sesion con ese metodo y complete el registro
+// (el login da 404 USUARIO_NO_REGISTRADO -> registro con token). NUNCA se le pone
+// una contrasena a esa cuenta desde aca: seria quedarse con la cuenta de otro.
+export const CODIGO_COMPLETAR_REGISTRO = 'COMPLETAR_REGISTRO';
+export async function conflictoEmailSinToken(email) {
+  const enBase = await prisma.usuario.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } },
+    select: { id_usuario: true },
+  });
+  if (enBase) return { error: 'El email ya esta registrado', codigo: 'YA_REGISTRADO' };
+  return {
+    error: 'Ya tenés una cuenta con este email (por ejemplo, con Google). Iniciá sesión con ese método para completar tu registro.',
+    codigo: CODIGO_COMPLETAR_REGISTRO,
+  };
+}
+
 async function registrar(req, res, { schema, rol, relacion }) {
   const token = req.tokenFirebase ?? null;
   const parsed = (token ? schema.omit(OMITIR_CREDENCIALES) : schema).safeParse(req.body);
@@ -125,7 +144,7 @@ async function registrar(req, res, { schema, rol, relacion }) {
   } else {
     const firebaseUser = await crearEnFirebase(parsed.data.email, parsed.data.contrasena);
     if (firebaseUser.conflicto === 'email') {
-      return res.status(409).json({ error: 'El email ya esta registrado' });
+      return res.status(409).json(await conflictoEmailSinToken(parsed.data.email));
     }
     uid = firebaseUser.uid;
     email = parsed.data.email;
@@ -135,7 +154,16 @@ async function registrar(req, res, { schema, rol, relacion }) {
     const usuario = await prisma.usuario.create({
       data: { firebase_uid: uid, nombre, apellido, dni, email, telefono, rol, ...relacion(parsed.data) },
     });
-    return res.status(201).json({ mensaje: 'Registrado correctamente', id_usuario: usuario.id_usuario });
+    // Ademas de { mensaje, id_usuario }, lo mismo que POST /api/auth/login
+    // (aditivo, 11-12-2026): el front entra directo sin otra llamada.
+    return res.status(201).json({
+      mensaje: 'Registrado correctamente',
+      id_usuario: usuario.id_usuario,
+      nombre: usuario.nombre ?? nombre,
+      apellido: usuario.apellido ?? apellido,
+      email: usuario.email ?? email,
+      rol: usuario.rol ?? rol,
+    });
   } catch (err) {
     // La cuenta de Firebase del camino CON token es del usuario (la creo el
     // front): no se borra.

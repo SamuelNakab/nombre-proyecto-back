@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const prismaMock = vi.hoisted(() => ({
-  usuario: { findUnique: vi.fn(), create: vi.fn() },
+  usuario: { findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
 }));
 const authMock = vi.hoisted(() => ({ createUser: vi.fn(), deleteUser: vi.fn() }));
 
@@ -12,7 +12,7 @@ vi.mock('../config/firebase.js', () => ({ default: { auth: () => authMock } }));
 vi.mock('../config/redis.js', () => ({ default: { get: vi.fn(), del: vi.fn(), on: vi.fn() } }));
 vi.mock('../sockets/index.js', () => ({ io: null }));
 
-const { registrarCliente, registrarConductor, mensajeDuplicado } = await import('./auth.controller.js');
+const { registrarCliente, registrarConductor, mensajeDuplicado, CODIGO_COMPLETAR_REGISTRO } = await import('./auth.controller.js');
 
 function respuesta() {
   const res = { statusCode: null, body: undefined };
@@ -28,6 +28,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   prismaMock.usuario.findUnique.mockResolvedValue(null);
   prismaMock.usuario.create.mockResolvedValue({ id_usuario: 41 });
+  prismaMock.usuario.findFirst.mockResolvedValue(null);
   authMock.createUser.mockResolvedValue({ uid: 'nuevo-uid' });
 });
 
@@ -113,8 +114,9 @@ describe('registro SIN token (email + contrasena, sin cambios)', () => {
     expect(authMock.deleteUser).toHaveBeenCalledWith('nuevo-uid');
   });
 
-  it('email ya en Firebase -> 409', async () => {
+  it('email ya en Firebase (y en la base) -> 409', async () => {
     authMock.createUser.mockRejectedValue(Object.assign(new Error('x'), { code: 'auth/email-already-exists' }));
+    prismaMock.usuario.findFirst.mockResolvedValue({ id_usuario: 3 });
     const res = respuesta();
     await registrarCliente({ body: { ...PERSONA, email: 'b@x.com', contrasena: 'secreta1' } }, res);
     expect(res.statusCode).toBe(409);
@@ -128,5 +130,35 @@ describe('mensajeDuplicado', () => {
     expect(mensajeDuplicado({ meta: { target: 'usuarios_firebase_uid_key' } }).codigo).toBe('YA_REGISTRADO');
     expect(mensajeDuplicado({ meta: { target: ['dni'] } }).error).toBe('El DNI ya esta registrado');
     expect(mensajeDuplicado({}).error).toBe('El DNI ya esta registrado');
+  });
+});
+
+describe('respuesta del registro y email que ya esta en Firebase (11-12-2026)', () => {
+  it('201 con token trae lo mismo que el login (id_usuario, nombre, apellido, email, rol)', async () => {
+    prismaMock.usuario.create.mockResolvedValue({ id_usuario: 41, nombre: 'Ana', apellido: 'Gomez', email: 'ana@gmail.com', rol: 'CLIENTE' });
+    const res = respuesta();
+    await registrarCliente({ tokenFirebase: TOKEN, body: PERSONA }, res);
+    expect(res.statusCode).toBe(201);
+    expect(res.body).toEqual({ mensaje: 'Registrado correctamente', id_usuario: 41, nombre: 'Ana', apellido: 'Gomez', email: 'ana@gmail.com', rol: 'CLIENTE' });
+  });
+
+  it('sin token, email en Firebase y NO en la base -> 409 COMPLETAR_REGISTRO (no toca la cuenta)', async () => {
+    authMock.createUser.mockRejectedValue(Object.assign(new Error('x'), { code: 'auth/email-already-exists' }));
+    const res = respuesta();
+    await registrarCliente({ body: { ...PERSONA, email: 'Ana@Gmail.com', contrasena: 'secreta1' } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body.codigo).toBe(CODIGO_COMPLETAR_REGISTRO);
+    expect(prismaMock.usuario.findFirst.mock.calls[0][0].where).toEqual({ email: { equals: 'Ana@Gmail.com', mode: 'insensitive' } });
+    expect(authMock.deleteUser).not.toHaveBeenCalled();
+    expect(prismaMock.usuario.create).not.toHaveBeenCalled();
+  });
+
+  it('sin token, email en Firebase Y en la base -> 409 "El email ya esta registrado" (YA_REGISTRADO)', async () => {
+    authMock.createUser.mockRejectedValue(Object.assign(new Error('x'), { code: 'auth/email-already-exists' }));
+    prismaMock.usuario.findFirst.mockResolvedValue({ id_usuario: 7 });
+    const res = respuesta();
+    await registrarCliente({ body: { ...PERSONA, email: 'ana@gmail.com', contrasena: 'secreta1' } }, res);
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({ error: 'El email ya esta registrado', codigo: 'YA_REGISTRADO' });
   });
 });

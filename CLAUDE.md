@@ -121,7 +121,7 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   llegada / salida por parada, paradas no visitadas y quien cerro, acumulado GPS
   atomico (compare-and-set en Redis), version del commit en /health y CI con las
   acciones de Node 24. Sin cambios de schema. Ver "Pulido antes del piloto".
-- SUSCRIPCION DEL PILOTO (07-12-2026, rama feature/suscripcion-piloto): cada
+- SUSCRIPCION DEL PILOTO (07-12-2026, en main el 07-12-2026): cada
   PyME nueva arranca con 30 dias de prueba (prueba_hasta); el admin la extiende,
   la activa (con o sin fecha) o la suspende. Vencida + 3 dias de gracia queda
   SUSPENDIDA sola, al primer pedido que la mira (perezoso, sin pollers). Cambio
@@ -258,8 +258,8 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   DELETE CASCADE; estado_antes / estado_despues usan el enum existente
   EstadoOrganizacion, sin ALTER TYPE). Revisado con el migrate diff schema contra
   schema: solo ADD COLUMN, CREATE TABLE, CREATE INDEX y la FK de la tabla nueva.
-  El Prisma viejo ignora las columnas nuevas. Pendiente: db push de Samuel en
-  staging (antes de develop) y en production (antes de main).
+  El Prisma viejo ignora las columnas nuevas. db push de Samuel en staging y en
+  production el 07-12-2026 (con el diff revisado).
 - OJO con relajar un NOT NULL: es compatible para ESCRIBIR, pero el Prisma VIEJO
   TIRA al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios,
   que trae `conductor: true`). Hoy "Prisma viejo" = el proceso que sigue
@@ -1532,8 +1532,11 @@ Capacidad 'push-alertas' en /health (el poll de e2e-staging la espera).
   borrarlo al cerrar sesion; abrir el viaje con data.id_viaje.
 - Web: campanita con GET alertas / alerta:nueva / PATCH vistas, alertas_count y la
   tarjeta de analytics.
-- Prender PUSH_HABILITADO en Railway staging cuando mobile tenga el build con
-  push; production despues.
+- Prender PUSH_HABILITADO: el build de mobile del piloto (09-12-2026, paquete
+  ar.com.fleter, Expo @suavesuavitel/fleter-mobile) apunta a PRODUCTION, asi que
+  se prueba en production (todavia sin usuarios reales) cuando mobile suba la
+  credencial FCM V1 (cuenta de servicio expo-push de fleter-prod, solo con el rol
+  Firebase Cloud Messaging API Admin; nunca la del Admin SDK).
 - db push de las 3 tablas: staging el 27-11-2026 y production el 04-12-2026
   (Samuel, con el migrate diff revisado antes en cada base).
 - Receipts de Expo, preferencias por usuario (silenciar tipos) y canal de Android
@@ -1715,8 +1718,8 @@ cuenta.service.test.js, auth.middleware.test.js.
   final (capacidad 'borrar-cuenta' en /health; el poll de e2e-staging la espera).
 
 ### PENDIENTES
-- Habilitar Google (y Apple cuando haya app iOS) como proveedor en Firebase, en
-  fleter-staging y fleter-prod (Samuel).
+- HECHO: Google habilitado en fleter-staging y fleter-prod. Apple cuando haya
+  app iOS (la app iOS ar.com.fleter ya esta registrada en fleter-prod).
 - Web y mobile: el flujo del 404 USUARIO_NO_REGISTRADO -> completar registro, y
   el boton de borrar cuenta con la re-autenticacion (API.md).
 - restos.js ya no cuenta las cuentas del simulador que se borraron (quedan

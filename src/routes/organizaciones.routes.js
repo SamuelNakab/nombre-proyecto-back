@@ -41,10 +41,18 @@ import * as lugares from '../controllers/lugares.controller.js';
 import * as series from '../controllers/series.controller.js';
 import * as alertas from '../controllers/alertas.controller.js';
 import { analytics } from '../controllers/analytics.controller.js';
-import { limitarMaps, limitarSeries, limitarInvitaciones } from '../middlewares/rate-limit.middleware.js';
+import * as finanzas from '../controllers/finanzas.controller.js';
+import * as importacion from '../controllers/importacion.controller.js';
+import {
+  limitarMaps,
+  limitarSeries,
+  limitarInvitaciones,
+  limitarImportar,
+  limitarExportar,
+} from '../middlewares/rate-limit.middleware.js';
 import { PERMISOS } from '../services/permisos.js';
 
-const { VER_VIAJES, GESTIONAR_VIAJES, ANALYTICS, CHOFERES } = PERMISOS;
+const { VER_VIAJES, GESTIONAR_VIAJES, ANALYTICS, CHOFERES, FINANZAS } = PERMISOS;
 
 const router = Router();
 
@@ -103,6 +111,29 @@ router.get('/:id/viajes/:idViaje/costo-acumulado', requierePermiso(VER_VIAJES), 
 router.get('/:id/viajes/:idViaje/remito', requierePermiso(VER_VIAJES), remito);
 router.get('/:id/viajes/:idViaje/precio-pagado', requierePermiso(VER_VIAJES), precioPagado.obtener);
 router.put('/:id/viajes/:idViaje/precio-pagado', requierePermiso(GESTIONAR_VIAJES), precioPagado.guardar);
+
+// Finanzas (19-12-2026): la plata que mueve cada viaje, el catalogo de productos
+// y el resumen (que parte del producto es flete). TODO con FINANZAS.
+router.get('/:id/viajes/:idViaje/finanzas', requierePermiso(FINANZAS), finanzas.obtenerViaje);
+router.put('/:id/viajes/:idViaje/finanzas', requierePermiso(FINANZAS), finanzas.guardarViaje);
+router.delete('/:id/viajes/:idViaje/finanzas', requierePermiso(FINANZAS), finanzas.borrarViaje);
+router.get('/:id/finanzas', requierePermiso(FINANZAS), finanzas.resumen);
+router.get('/:id/productos', requierePermiso(FINANZAS), finanzas.listar);
+router.post('/:id/productos', requierePermiso(FINANZAS), finanzas.crear);
+router.put('/:id/productos/:idProducto', requierePermiso(FINANZAS), finanzas.editar);
+router.delete('/:id/productos/:idProducto', requierePermiso(FINANZAS), finanzas.borrar);
+
+// Exportar a Excel (VER_VIAJES; la plata de la mercaderia solo con FINANZAS) e
+// importar desde Excel (GESTIONAR_VIAJES). plantilla va ANTES de /:idImp.
+router.get('/:id/exportar', requierePermiso(VER_VIAJES), limitarExportar, importacion.exportar);
+router.get('/:id/viajes-importados', requierePermiso(VER_VIAJES), importacion.importados);
+router.get('/:id/importaciones/plantilla', requierePermiso(GESTIONAR_VIAJES), importacion.plantilla);
+router.post('/:id/importaciones', requierePermiso(GESTIONAR_VIAJES), limitarImportar, importacion.subirArchivo, importacion.crear);
+router.get('/:id/importaciones', requierePermiso(GESTIONAR_VIAJES), importacion.listar);
+router.get('/:id/importaciones/:idImp', requierePermiso(GESTIONAR_VIAJES), importacion.obtener);
+router.put('/:id/importaciones/:idImp/mapeo', requierePermiso(GESTIONAR_VIAJES), importacion.mapeo);
+router.post('/:id/importaciones/:idImp/confirmar', requierePermiso(GESTIONAR_VIAJES), importacion.confirmar);
+router.delete('/:id/importaciones/:idImp', requierePermiso(GESTIONAR_VIAJES), importacion.cerrar);
 
 // Lugares guardados (Paso 4). Un lugar de otra PyME da 404. Borrar es soft delete.
 router.get('/:id/lugares', requierePermiso(VER_VIAJES), lugares.listar);

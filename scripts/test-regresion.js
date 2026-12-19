@@ -32,6 +32,7 @@ const SUITES = [
   { archivo: 'test-lugares-series.js', timeoutMin: 25 },
   { archivo: 'test-cierre-viaje.js', timeoutMin: 15 },
   { archivo: 'test-precio-v2.js', timeoutMin: 20 },
+  { archivo: 'test-finanzas-importacion.js', timeoutMin: 5 },
   { archivo: 'test-fase5.js', timeoutMin: 5 },
   { archivo: 'test-cancelacion-conductor.js', timeoutMin: 5 },
   { archivo: 'test-cancelacion-cliente.js', timeoutMin: 5 },

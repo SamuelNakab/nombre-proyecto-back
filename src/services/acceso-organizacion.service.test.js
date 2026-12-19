@@ -27,7 +27,7 @@ describe('accesoDesdeFila', () => {
   it('el dueño tiene todos aunque su fila diga NULL', () => {
     const a = accesoDesdeFila({ id_miembro: 1, permisos: null, id_dueno: 7, dueno_activo: true }, 5, 7);
     expect(a.es_dueno).toBe(true);
-    expect(a.permisos).toEqual(['VER_VIAJES', 'GESTIONAR_VIAJES', 'ANALYTICS', 'CHOFERES']);
+    expect(a.permisos).toEqual(['VER_VIAJES', 'GESTIONAR_VIAJES', 'ANALYTICS', 'CHOFERES', 'FINANZAS']);
   });
   it('valores desconocidos guardados en la base se ignoran', () => {
     const a = accesoDesdeFila({ id_miembro: 1, permisos: ['ADMIN', 'ANALYTICS'], id_dueno: 99, dueno_activo: true }, 5, 7);

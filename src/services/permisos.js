@@ -16,6 +16,9 @@ export const PERMISOS = Object.freeze({
   GESTIONAR_VIAJES: 'GESTIONAR_VIAJES',
   ANALYTICS: 'ANALYTICS',
   CHOFERES: 'CHOFERES',
+  // Finanzas (19-12-2026): ver y cargar la plata que mueve cada viaje
+  // (mercaderia, productos, % de flete) y el catalogo de productos.
+  FINANZAS: 'FINANZAS',
 });
 
 // Orden canonico (el de las respuestas y el que se guarda).
@@ -24,6 +27,7 @@ export const TODOS_LOS_PERMISOS = Object.freeze([
   PERMISOS.GESTIONAR_VIAJES,
   PERMISOS.ANALYTICS,
   PERMISOS.CHOFERES,
+  PERMISOS.FINANZAS,
 ]);
 
 // Lo que recibe un miembro invitado si el dueño no elige.
@@ -110,4 +114,5 @@ export const MENSAJE_PERMISO = Object.freeze({
   GESTIONAR_VIAJES: 'No tenés permiso para gestionar los viajes de esta PyME',
   ANALYTICS: 'No tenés permiso para ver los analytics de esta PyME',
   CHOFERES: 'No tenés permiso para gestionar los choferes de esta PyME',
+  FINANZAS: 'No tenés permiso para ver las finanzas de esta PyME',
 });

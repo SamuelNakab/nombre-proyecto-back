@@ -51,6 +51,38 @@ describe('router de /api/organizaciones', () => {
     expect(req['GET /:id/choferes']).toBe('PERMISO:CHOFERES|GESTIONAR_VIAJES');
     expect(req['DELETE /:id/choferes/:idConductor']).toBe('PERMISO:CHOFERES');
     expect(req['POST /:id/invitaciones']).toBe(REQUISITO.INVITACIONES);
+    // Finanzas (19-12-2026): la plata de la mercaderia, SOLO con FINANZAS.
+    for (const clave of [
+      'GET /:id/finanzas',
+      'GET /:id/viajes/:idViaje/finanzas',
+      'PUT /:id/viajes/:idViaje/finanzas',
+      'DELETE /:id/viajes/:idViaje/finanzas',
+      'GET /:id/productos',
+      'POST /:id/productos',
+      'PUT /:id/productos/:idProducto',
+      'DELETE /:id/productos/:idProducto',
+    ]) {
+      expect(req[clave], clave).toBe('PERMISO:FINANZAS');
+    }
+    // Exportar / importar Excel.
+    expect(req['GET /:id/exportar']).toBe('PERMISO:VER_VIAJES');
+    expect(req['GET /:id/viajes-importados']).toBe('PERMISO:VER_VIAJES');
+    for (const clave of [
+      'GET /:id/importaciones/plantilla',
+      'POST /:id/importaciones',
+      'GET /:id/importaciones',
+      'GET /:id/importaciones/:idImp',
+      'PUT /:id/importaciones/:idImp/mapeo',
+      'POST /:id/importaciones/:idImp/confirmar',
+      'DELETE /:id/importaciones/:idImp',
+    ]) {
+      expect(req[clave], clave).toBe('PERMISO:GESTIONAR_VIAJES');
+    }
+  });
+
+  it('la plantilla de importacion va ANTES de /:idImp (si no, "plantilla" se leeria como un id)', () => {
+    const claves = rutasDelRouter(organizaciones).map((r) => r.clave);
+    expect(claves.indexOf('GET /:id/importaciones/plantilla')).toBeLessThan(claves.indexOf('GET /:id/importaciones/:idImp'));
   });
 
   it('el router entero va detras de requireRol(CLIENTE)', () => {

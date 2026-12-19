@@ -126,6 +126,13 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   la activa (con o sin fecha) o la suspende. Vencida + 3 dias de gracia queda
   SUSPENDIDA sola, al primer pedido que la mira (perezoso, sin pollers). Cambio
   de schema ADITIVO (4 columnas + historial_suscripcion). Ver "Suscripcion".
+- FINANZAS, IMPORTAR Y EXPORTAR EXCEL (19-12-2026, pedido despues de la visita
+  a Avellaneda: las PyMEs lo quieren como gestion administrativa): permiso nuevo
+  FINANZAS, plata de la mercaderia por viaje (TOTAL o por PRODUCTOS) con catalogo
+  opcional, % del flete (precio pagado) sobre la venta y sobre la ganancia,
+  resumen, exportar .xlsx e importar .xlsx / .csv como registros historicos con
+  el mapeo de columnas por IA (Anthropic, solo titulos + 5 filas) y respaldo por
+  reglas. 5 TABLAS NUEVAS (aditivo). Ver "Finanzas, importar y exportar Excel".
 
 ## Stack
 - Node.js 22, ES Modules (NUNCA require()). Async/await siempre.
@@ -260,6 +267,16 @@ elegibles) queda DORMIDO detras de MARKETPLACE_HABILITADO. MVP: CABA + GBA.
   schema: solo ADD COLUMN, CREATE TABLE, CREATE INDEX y la FK de la tabla nueva.
   El Prisma viejo ignora las columnas nuevas. db push de Samuel en staging y en
   production el 07-12-2026 (con el diff revisado).
+- Finanzas e importacion (19-12-2026): 5 tablas nuevas (productos,
+  finanzas_viaje con PK id_viaje, productos_viaje, importaciones,
+  viajes_importados), 6 indices y 9 FKs, TODAS desde las tablas nuevas: a
+  organizaciones / viajes / importaciones ON DELETE CASCADE y a productos /
+  conductores / vehiculos ON DELETE SET NULL. Ningun enum (modo, estado y
+  fuente_mapeo son TEXT validados en el codigo). Las back-relations en
+  Organizacion, Viaje, Conductor y Vehiculo no generan DDL. Diff generado contra
+  una base con el schema de develop (Postgres 18 local): solo CREATE TABLE,
+  CREATE INDEX y ADD CONSTRAINT de las tablas nuevas. Pendiente: db push de
+  Samuel en staging (antes de develop) y en production (antes de main).
 - OJO con relajar un NOT NULL: es compatible para ESCRIBIR, pero el Prisma VIEJO
   TIRA al LEER una fila con NULL en esa columna (p. ej. GET /api/admin/usuarios,
   que trae `conductor: true`). Hoy "Prisma viejo" = el proceso que sigue
@@ -1651,6 +1668,101 @@ Para el piloto: cuentas reales con prueba o habilitadas a mano. Sin cobro todavi
   cambio.
 - /health capacidad 'suscripcion' (el poll del CI la espera).
 
+## Finanzas, importar y exportar Excel (19-12-2026)
+
+Pedido despues de la visita a distribuidoras textiles de Avellaneda: buscan una
+app de GESTION ADMINISTRATIVA mas que de trazabilidad. Contrato completo en
+API.md ("Finanzas, importar y exportar Excel"). Capacidad 'finanzas-importacion'
+en /health (el poll de e2e-staging la espera).
+
+### Permiso FINANZAS
+- Quinto permiso (permisos.js, TEXT[] validado: no es un ALTER). El dueño lo
+  tiene siempre; los miembros existentes NO (denegado por defecto). Transferir y
+  la reasignacion del admin dan "todos" -> incluye FINANZAS.
+- Gobierna: rutas /viajes/:idViaje/finanzas, /productos, GET /finanzas; las
+  columnas de mercaderia del Excel exportado y la hoja Productos; importar montos
+  de mercaderia; mercaderia_* en viajes-importados. El flete (precio pagado o la
+  columna flete de un importado) sigue con VER_VIAJES, como siempre.
+- requisitos.test.js fija el requisito de cada ruta nueva.
+
+### Finanzas por viaje — finanzas-reglas.js (PURO) + finanzas.service.js
+- finanzas_viaje (1:1, PK id_viaje): modo TOTAL (mercaderia_venta obligatoria,
+  costo opcional) o PRODUCTOS (renglones en productos_viaje; los montos del viaje
+  = suma; costo total null si algun renglon no tiene costo).
+- Tablas APARTE de viajes a proposito: ningun spread de la fila cruda de Viaje
+  (PyME, chofer, admin, sockets) las puede llevar. vista-chofer no cambio (Viaje
+  no tiene columnas nuevas).
+- FLETE = SOLO el precio pagado (decision de Samuel). Sin el: flete_pendiente y
+  porcentajes null. Indicadores: ganancia, % flete sobre venta, % flete sobre
+  ganancia (solo ganancia > 0), ganancia despues del flete. Por producto el flete
+  se reparte por valor de venta (flete_asignado, flete_por_unidad).
+- PUT reemplaza TODO en UNA tx; el PRIMER statement es el upsert (INSERT ... ON
+  CONFLICT (id_viaje) DO UPDATE ... ediciones + 1, xmax = 0 dice si creo): toma el
+  lock de la fila, asi dos PUT a la vez se serializan y nunca quedan renglones de
+  los dos mezclados. Cualquier estado del viaje; con la PyME SUSPENDIDA tambien
+  (es registro, como el precio pagado).
+- Catalogo (productos): nombre unico entre los ACTIVOS sin mayusculas NI TILDES.
+  La clave se calcula en JS (claveNombreProducto) y la usan el advisory lock y la
+  comparacion: lower() de Postgres depende del LC_CTYPE (con locale C no baja la
+  "Á"; lo encontro la prueba local). Renglones = SNAPSHOT del catalogo. Borrar =
+  soft. SUSPENDIDA bloquea crear / editar.
+- Resumen GET /:id/finanzas: rango de analytics (resolverRango), viajes
+  FINALIZADOS con finanzas (por fecha_programada) + importados con mercaderia
+  (por fecha); ORM, calculo en JS (armarResumen).
+
+### Exportar — exportacion.service.js
+- write-excel-file (sin las vulnerabilidades de exceljs). Hojas Viajes, Paradas,
+  Productos (FINANZAS) e Importados. Fechas con la hora de PARED de Buenos Aires
+  (Excel no tiene zonas). EXPORTAR_MAX_VIAJES (5000) -> 400. Headers
+  Content-Disposition / X-Viajes / X-Importados expuestos en CORS. Rate limit
+  EXPORTAR (30 / h por usuario). Tambien la plantilla de importacion (test: las
+  reglas reconocen todas sus columnas).
+
+### Importar — services/importacion/
+- lector.js: .xlsx (read-excel-file) con chequeo del directorio del zip ANTES de
+  descomprimir (fflate, IMPORTACION_MAX_DESCOMPRIMIDO_MB: zip bomb -> 413), .csv
+  (UTF-8 o Windows-1252, ; , o tab, RFC 4180), .xls -> 400. Busca la fila de
+  titulos y la primera hoja con datos. IMPORTACION_MAX_MB (multer en memoria,
+  413), IMPORTACION_MAX_FILAS (5000), 60 columnas.
+- columnas.js: los 16 campos (todos opcionales) con sinonimos; mapeoPorReglas;
+  validarMapeo (una columna a un campo, salvo fecha + hora).
+- ia.js: API de Anthropic (ANTHROPIC_API_KEY, IMPORTACION_IA_MODELO default
+  claude-haiku-5-5, timeout 20 s, kill switch IMPORTACION_IA_HABILITADA). Manda
+  SOLO titulos + 5 filas de ejemplo recortadas a 60 caracteres; la conversion de
+  todas las filas es codigo. Falla / sin key / respuesta invalida -> reglas.
+  NUNCA bloquea. Warning a Sentry a lo sumo 1 por minuto.
+- valores.js / transformar.js (PUROS): fechas dd/mm por defecto (detecta mm/dd),
+  sin hora = 00:00 de Buenos Aires, montos "1.234,50" / "45.000" / "1234.5"; un
+  valor que no se entiende queda null + error con la fila; fila sin fecha, origen
+  ni destino no se importa; columnas sin campo -> extras; chofer / patente se
+  asocian a los vinculados (nombre ambiguo no se asocia; patente sin nombre -> el
+  dueño del vehiculo). Montos de mercaderia solo con FINANZAS (montos_omitidos).
+- importacion.service.js: PREVIA (filas crudas en importaciones.datos) ->
+  mapeo (MANUAL) -> CONFIRMADA (UNA tx: updateMany condicionado a PREVIA + 
+  createMany en lotes de 1000; datos -> NULL) | DESCARTADA; CONFIRMADA -> DESHECHA
+  (borra sus registros, en tx). Las PREVIA de mas de 24 h se descartan al subir
+  otra (perezoso). SUSPENDIDA bloquea subir y confirmar. Rate limit IMPORTAR (20 / h).
+- Analytics suma importados { total, flete_total, distancia_km_total } (aparte).
+
+### Pruebas
+- Unitarios: finanzas-reglas.test.js, importacion/valores.test.js,
+  importacion/importacion.test.js (reglas, transformacion, lector con zip bomb,
+  plantilla, IA con fetch inyectado), requisitos.test.js.
+- scripts/test-finanzas-importacion.js: servicios contra una base REAL (sin
+  server ni Firebase; DATABASE_URL), 63 chequeos, limpia todo. En el runner.
+  Probado contra Postgres 18 local. GUARDS VERIFICADOS REVIRTIENDOLOS:
+  | Guard | Se pone en rojo sin el |
+  |---|---|
+  | advisory lock del nombre del producto | 4 altas simultaneas -> 200 x4 |
+  | upsert de finanzas_viaje PRIMERO en la tx | 4 PUT simultaneos -> renglones de varios mezclados |
+  | confirmar: estado PREVIA en el WHERE | dos confirmar -> 200,200 y registros duplicados |
+
+### PENDIENTES
+- Cargar ANTHROPIC_API_KEY en Railway (staging y production). Sin ella funciona
+  con reglas.
+- db push en staging (antes de develop) y production (antes de main).
+- Web y mobile: pantallas (API.md).
+
 ## Cuentas: login con Google / Apple y borrar cuenta (Tarea 4)
 
 Sin cambios de schema. Archivos: src/controllers/auth.controller.js (registrar,
@@ -2194,6 +2306,7 @@ scripts/test-permisos.js, scripts/backfill-permisos.js.
 | GESTIONAR_VIAJES | todo lo que cambia (crear / editar / reasignar / cancelar / finalizar, estimar-precio, lugares, series, cargar precio pagado) y listar choferes. INCLUYE VER_VIAJES (permisosEfectivos) |
 | ANALYTICS | GET /:id/analytics (sin VER_VIAJES) |
 | CHOFERES | codigos de CHOFER (crear / listar / revocar), listar choferes, desvincular (con vista previa) |
+| FINANZAS (19-12-2026) | plata de la mercaderia por viaje, catalogo de productos, resumen de finanzas, columnas de mercaderia del Excel. Ver "Finanzas, importar y exportar Excel" |
 | (ninguno) | GET /:id (nombre, dueño) y GET /:id/miembros. Nada mas |
 - FAIL-CLOSED al leer: normalizarPermisos descarta NULL (la columna lo acepta en
   la base: Prisma genera TEXT[] sin NOT NULL), no-arrays, desconocidos y
@@ -3714,6 +3827,13 @@ node scripts/test-precio-v2.js             (Precio v2: crear / editar / estimar-
                                             Acepta numeros de caso y --restos
                                             [--borrar]. Google REAL: ~60 llamadas
                                             Pro y ~10 Enterprise por corrida)
+
+node scripts/test-finanzas-importacion.js  (Finanzas e importacion: servicios contra la
+                                            base de DATABASE_URL, sin server ni Firebase;
+                                            catalogo, finanzas por viaje, importar xlsx /
+                                            csv, resumen, exportar y 3 carreras (RONDAS=N).
+                                            Borra todo lo suyo y lo verifica. No llama a
+                                            Google ni a la IA)
 
 scripts/_server-efimero.js es el helper compartido que levanta src/app.js en un
 puerto propio con el env que se le pida. Lo usan el CASO 8 de test-jerarquia

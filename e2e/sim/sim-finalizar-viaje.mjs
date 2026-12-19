@@ -324,7 +324,10 @@ async function recorrido() {
     "crear la PyME",
   );
   estado.idOrg = org.id_organizacion;
-  check("el creador de la PyME es el dueño (es_dueno, mis_permisos con los 4)", org.es_dueno === true && org.mis_permisos?.length === 4, JSON.stringify(org));
+  // El dueño tiene TODOS los permisos (desde el 19-12-2026 son 5: se sumo FINANZAS).
+  // Se chequean por nombre, no por cantidad, para que un permiso nuevo no rompa esto.
+  const PERMISOS_DUENO = ["VER_VIAJES", "GESTIONAR_VIAJES", "ANALYTICS", "CHOFERES", "FINANZAS"];
+  check("el creador de la PyME es el dueño (es_dueno, mis_permisos con todos)", org.es_dueno === true && PERMISOS_DUENO.every((p) => org.mis_permisos?.includes(p)), JSON.stringify(org));
   const inv = exigir(
     await api(tPyme, "POST", `/api/organizaciones/${org.id_organizacion}/invitaciones`, { tipo: "CHOFER" }),
     201,

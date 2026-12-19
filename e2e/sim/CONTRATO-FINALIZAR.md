@@ -185,7 +185,7 @@ Los viajes del marketplace (legacy) no cambian.
 
 ### Dueño y permisos (PyME) — lo que toca el ciclo
 
-- **Quien crea la PyME es el DUEÑO** (`es_dueno: true`, `mis_permisos` con los cuatro en la respuesta
+- **Quien crea la PyME es el DUEÑO** (`es_dueno: true`, `mis_permisos` con todos — VER_VIAJES, GESTIONAR_VIAJES, ANALYTICS, CHOFERES y, desde el 19-12-2026, FINANZAS — en la respuesta
   de crear y en `GET /api/organizaciones/:id`). El dueño puede todo; un miembro necesita permisos:
   `VER_VIAJES` para leer viajes y recibir sus eventos, `GESTIONAR_VIAJES` para crear / editar /
   reasignar / cancelar / finalizar, `CHOFERES` para invitar y desvincular choferes. Sin el permiso:

@@ -12,6 +12,12 @@ Si algo de acá no coincide con lo que hace el backend, la discrepancia se repor
 para que pase. **Regla del backend: cualquier cambio en el ciclo del viaje interno actualiza este archivo
 y `sim-finalizar-viaje.mjs` en el mismo PR.**
 
+### Última posición en el detalle de la PyME (20-12-2026)
+
+- `GET /api/organizaciones/:id/viajes/:idViaje` suma `ultima_posicion`: `{ lat, lng, timestamp }` del
+  último ping del chofer en un viaje en curso (`CARGANDO` / `EN_RUTA` / `DESCARGANDO`); `null` en otro
+  estado o sin pings. El simulador lo chequea después de manejar a la parada 2 (debe ser ese punto).
+
 ### Push y alertas de la PyME (27-11-2026, capacidad `push-alertas`)
 
 1. `POST /api/auth/push-token { token, plataforma? }` (cualquier rol) → **200** `{ "registrado": true }`,

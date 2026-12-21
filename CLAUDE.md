@@ -1462,6 +1462,11 @@ Pedidos chicos de mobile (documento del 11/11). Sin cambios de schema; capacidad
   ventana para iniciar el viaje cerro a las HH:MM").
 - El simulador chequea /api/config, la ventana en viaje:asignado y en el detalle del
   chofer, y que el chofer reciba eta:actualizar.
+- ultima_posicion (20-12-2026, pedido de mobile): GET /api/organizaciones/:id/viajes/:idViaje
+  suma { lat, lng, timestamp } del ultimo ping (gps:{id}:ultima, TTL 2 h) SOLO en
+  ESTADOS_EN_CURSO; si no, null. ultimaPosicion (gps.service) nunca tira: Redis no listo,
+  sin respuesta en 500 ms, vacio o basura -> null (ultima-posicion.test.js). Sin cambios de
+  schema. El simulador lo chequea despues de manejar a la parada 2.
 
 ## Push y alertas (27-11-2026)
 

@@ -499,6 +499,16 @@ async function recorrido() {
 
   await manejar(sChofer, id, PARADAS[0], PARADAS[1]);
 
+  // ultima_posicion: el detalle de la PyME trae el ultimo ping (el de manejar
+  // termina en la parada 2), para dibujar el camion sin esperar el proximo.
+  r = await api(tPyme, "GET", `${rutaViajes}/${id}`);
+  const up = r.data?.ultima_posicion;
+  check(
+    "detalle de la PyME en curso → ultima_posicion { lat, lng, timestamp } = el último ping",
+    r.status === 200 && up && Math.abs(up.lat - PARADAS[1].lat) < 1e-6 && Math.abs(up.lng - PARADAS[1].lng) < 1e-6 && typeof up.timestamp === "number",
+    JSON.stringify(up),
+  );
+
   r = await api(tChofer, "POST", `/api/viajes/${id}/confirmar-parada`, { id_parada: p3.id_parada, ...PARADAS[2] });
   check('confirmar la 3 salteando la 2 → 400 "Primero tenes que confirmar la parada 2"', r.status === 400 && /parada 2/.test(r.data?.error));
 

@@ -1,5 +1,6 @@
 import * as turf from '@turf/turf';
 import redis from '../config/redis.js';
+import { redisListo, conTimeout } from './redis-seguro.js';
 import { medicionEn, pingsEn, avanzarAcumulado, calidadGps, PUNTOS_MUESTREO_MS } from './mediciones-gps.js';
 
 export async function guardarCoordenada(id_viaje, lat, lng, timestamp) {
@@ -15,6 +16,24 @@ export async function guardarCoordenada(id_viaje, lat, lng, timestamp) {
 export async function obtenerUltimaCoordenada(id_viaje) {
   const raw = await redis.get(`gps:${id_viaje}:ultima`);
   return raw ? JSON.parse(raw) : null;
+}
+
+// Ultima posicion para el DETALLE del viaje (la PyME ve el camion apenas abre
+// el viaje, sin esperar el proximo ping). Nunca tira y nunca cuelga el pedido:
+// con Redis caido o lento devuelve null (el mapa se completa con mapa:actualizar).
+export const ULTIMA_POSICION_TIMEOUT_MS = 500;
+
+export async function ultimaPosicion(id_viaje, cliente = redis) {
+  if (!redisListo(cliente)) return null;
+  try {
+    const raw = await conTimeout(cliente.get(`gps:${id_viaje}:ultima`), ULTIMA_POSICION_TIMEOUT_MS);
+    if (!raw) return null;
+    const { lat, lng, timestamp } = JSON.parse(raw);
+    if (![lat, lng, timestamp].every(Number.isFinite)) return null;
+    return { lat, lng, timestamp };
+  } catch {
+    return null;
+  }
 }
 
 export async function obtenerAcumulado(id_viaje) {

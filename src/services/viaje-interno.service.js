@@ -46,7 +46,7 @@ import {
 import { declaradosDe, CAMPOS_DECLARADOS } from './precio-entradas.js';
 import { viajeVistaChofer, resumenVistaChofer } from './vista-chofer.js';
 import { precioPagadoPendiente, serializarPrecioPagado } from './precio-pagado-reglas.js';
-import { medicionesHasta } from './gps.service.js';
+import { medicionesHasta, ultimaPosicion } from './gps.service.js';
 import { clasificarZona } from './zona.service.js';
 import {
   columnasEstimadasViaje,
@@ -437,7 +437,11 @@ async function viajeDeOrganizacion(id_organizacion, id_viaje, include = INCLUDE_
 export async function obtenerViajeOrganizacion(io, id_organizacion, id_viaje) {
   await ponerAlDia(io, { id_viaje, id_organizacion });
   const viaje = await viajeDeOrganizacion(id_organizacion, id_viaje);
-  return { ...serializarViajePyme(viaje), ruta_planeada: await obtenerRutaPlaneada(id_viaje) };
+  const [ruta_planeada, ultima_posicion] = await Promise.all([
+    obtenerRutaPlaneada(id_viaje),
+    ESTADOS_EN_CURSO.includes(viaje.estado) ? ultimaPosicion(id_viaje) : null,
+  ]);
+  return { ...serializarViajePyme(viaje), ruta_planeada, ultima_posicion };
 }
 
 // El chofer ve SOLO sus viajes internos, de todas sus PyMEs, cada uno con el

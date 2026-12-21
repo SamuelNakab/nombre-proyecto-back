@@ -5247,7 +5247,16 @@ sos miembro.
 
 ### GET /api/organizaciones/:id/viajes/:idViaje
 
-Detalle de un viaje de la PyME, con `ruta_planeada` (`[[lng, lat], ...]` o `null`).
+Detalle de un viaje de la PyME, con `ruta_planeada` (`[[lng, lat], ...]` o `null`) y
+`ultima_posicion`.
+
+- `ultima_posicion` (20-12-2026): `{ "lat": -34.6037, "lng": -58.3816, "timestamp": 1766300000000 }`
+  = el último ping GPS del chofer, para dibujar el camión apenas se abre el viaje (después
+  lo mueve `mapa:actualizar`, con el mismo formato). `timestamp` es el del celular, en ms.
+  Solo en un viaje en curso (`CARGANDO`, `EN_RUTA`, `DESCARGANDO`); `null` en cualquier
+  otro estado, si todavía no llegó ningún ping, si el último tiene más de 2 h o si Redis
+  no responde (el detalle nunca espera más de 0,5 s por esto). No está en la lista ni en
+  el detalle del chofer.
 
 **Autenticación:** Requerida — `VER_VIAJES` (o el dueño).
 

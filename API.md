@@ -3635,6 +3635,7 @@ sacarse a sí mismo**: primero transfiere. Es también quien va a gestionar la s
 | `GESTIONAR_VIAJES` | Todo lo que cambia algo: pedir, editar, reasignar, cancelar y finalizar viajes; crear / editar / borrar lugares; crear y cancelar series; `estimar-precio`; cargar el precio pagado; listar los choferes y sus vehículos (para asignar). **Incluye `VER_VIAJES` siempre.** |
 | `ANALYTICS` | [`GET /api/organizaciones/:id/analytics`](#get-apiorganizacionesidanalytics) (solo agregados; no hace falta `VER_VIAJES`). |
 | `CHOFERES` | Generar, listar y revocar códigos de **CHOFER**; listar los choferes vinculados; desvincular (con vista previa). |
+| `FINANZAS` (19-12-2026) | Ver y cargar la plata de la mercadería de cada viaje, el catálogo de productos, el resumen de finanzas y las columnas de mercadería del Excel (exportar / importar). Ver "Finanzas, importar y exportar Excel". |
 | _(ninguno)_ | Solo `GET /:id` (nombre de la PyME y quién es el dueño) y `GET /:id/miembros`. Nada más. |
 
 - `mis_permisos` (y `permisos_efectivos`) son los **efectivos**: el dueño tiene los 4; quien tiene
@@ -3652,6 +3653,9 @@ sacarse a sí mismo**: primero transfiere. Es también quien va a gestionar la s
 | `GET /invitaciones` · `DELETE /invitaciones/:idInv` | dueño o `CHOFERES` (cada uno ve / revoca solo sus tipos) |
 | `GET /choferes` | `CHOFERES` o `GESTIONAR_VIAJES` |
 | `GET /choferes/:idConductor/desvinculacion` · `DELETE /choferes/:idConductor` | `CHOFERES` |
+| `/viajes/:idViaje/finanzas` · `/productos` · `GET /finanzas` | `FINANZAS` |
+| `GET /exportar` · `GET /viajes-importados` | `VER_VIAJES` |
+| `/importaciones/*` | `GESTIONAR_VIAJES` |
 | `GET /analytics` | `ANALYTICS` |
 | `GET` de viajes, costo-acumulado, remito, precio-pagado (y pendientes), lugares y series | `VER_VIAJES` |
 | `POST`/`PUT` de viajes, estimar-precio, reasignar, cancelar, finalizar, precio-pagado; lugares (crear / editar / borrar); series (crear / cancelar) | `GESTIONAR_VIAJES` |
@@ -5243,7 +5247,16 @@ sos miembro.
 
 ### GET /api/organizaciones/:id/viajes/:idViaje
 
-Detalle de un viaje de la PyME, con `ruta_planeada` (`[[lng, lat], ...]` o `null`).
+Detalle de un viaje de la PyME, con `ruta_planeada` (`[[lng, lat], ...]` o `null`) y
+`ultima_posicion`.
+
+- `ultima_posicion` (20-12-2026): `{ "lat": -34.6037, "lng": -58.3816, "timestamp": 1766300000000 }`
+  = el último ping GPS del chofer, para dibujar el camión apenas se abre el viaje (después
+  lo mueve `mapa:actualizar`, con el mismo formato). `timestamp` es el del celular, en ms.
+  Solo en un viaje en curso (`CARGANDO`, `EN_RUTA`, `DESCARGANDO`); `null` en cualquier
+  otro estado, si todavía no llegó ningún ping, si el último tiene más de 2 h o si Redis
+  no responde (el detalle nunca espera más de 0,5 s por esto). No está en la lista ni en
+  el detalle del chofer.
 
 **Autenticación:** Requerida — `VER_VIAJES` (o el dueño).
 
@@ -7448,6 +7461,284 @@ generados no se regeneran. El remito del marketplace no cambia.
 | Mobile | Campos operativos nuevos (servicio, ayudantes, carga, acceso por parada) | No (aditivos) |
 
 ---
+
+## Finanzas, importar y exportar Excel (desde el 19-12-2026)
+
+Tres cosas nuevas para la PyME. Todo bajo `/api/organizaciones/:id`, con el token
+de un usuario CLIENTE miembro de la PyME. `/health` suma la capacidad
+`finanzas-importacion`.
+
+### Permiso nuevo: FINANZAS
+
+`FINANZAS` se suma a `VER_VIAJES`, `GESTIONAR_VIAJES`, `ANALYTICS` y `CHOFERES`
+(PUT `/:id/miembros/:idUsuario/permisos` lo acepta). El dueño lo tiene siempre;
+los miembros que ya existen NO lo tienen (denegado por defecto): el dueño se lo da
+a quien corresponda. Sin él:
+
+- las rutas de finanzas y productos dan 403 `{ "error": "No tenés permiso para ver las finanzas de esta PyME" }`;
+- el Excel exportado sale sin columnas de mercadería ni hoja Productos;
+- al importar, las columnas de mercadería se descartan (`montos_omitidos: true`);
+- la lista de importados sale sin `mercaderia_venta` / `mercaderia_costo`.
+
+`mis_permisos` (GET `/:id`, `/me`) lo incluye cuando corresponde. El chofer nunca ve nada de esto.
+
+### Finanzas de un viaje
+
+La PyME carga cuánta plata mueve el viaje, de una de dos formas:
+
+- `TOTAL`: dos montos para toda la carga, `mercaderia_venta` (lo que vale a precio
+  de venta, obligatorio) y `mercaderia_costo` (lo que le costó, opcional).
+- `PRODUCTOS`: renglones con producto, cantidad, costo unitario (opcional) y
+  precio de venta unitario. Los montos del viaje son la suma.
+
+El flete con el que se calculan los porcentajes es SOLO el **precio pagado** que
+carga la PyME (`PUT .../precio-pagado`, cuando el viaje terminó). Sin precio
+pagado: `flete_pendiente: true` y los porcentajes en `null`.
+
+| Método | Ruta | Permiso |
+|---|---|---|
+| GET | `/:id/viajes/:idViaje/finanzas` | FINANZAS |
+| PUT | `/:id/viajes/:idViaje/finanzas` | FINANZAS |
+| DELETE | `/:id/viajes/:idViaje/finanzas` | FINANZAS |
+
+Se puede cargar en cualquier estado del viaje (antes de salir o después), también
+con la PyME suspendida. PUT **reemplaza** todo (modo, montos y renglones): 201 la
+primera vez, 200 después.
+
+```json
+PUT /api/organizaciones/12/viajes/345/finanzas
+{ "modo": "TOTAL", "mercaderia_venta": 1200000, "mercaderia_costo": 500000 }
+```
+
+```json
+PUT /api/organizaciones/12/viajes/345/finanzas
+{
+  "modo": "PRODUCTOS",
+  "productos": [
+    { "id_producto": 7, "cantidad": 100 },
+    { "nombre": "Rollo de tela", "unidad": "rollo", "cantidad": 10, "costo_unitario": 20000, "precio_venta_unitario": 40000 }
+  ]
+}
+```
+
+- Cada renglón lleva `id_producto` (del catálogo) o `nombre`. Con `id_producto`,
+  nombre, unidad y precios salen del catálogo; lo que mande el renglón gana. Se
+  guarda una COPIA: editar el producto después no cambia viajes ya cargados.
+- `cantidad` > 0 (acepta decimales: kg, metros). Montos >= 0 con hasta 2 decimales.
+  Máximo 200 renglones.
+- 400: `modo debe ser TOTAL o PRODUCTOS`, `mercaderia_venta no puede ser negativo`,
+  `El renglon 2 (Remera) no tiene precio de venta`, `El producto 9 no existe o no esta activo`
+  (también si es de otra PyME). Viaje de otra PyME: 404 `Viaje no encontrado`.
+
+Respuesta (GET y PUT):
+
+```json
+{
+  "id_viaje": 345,
+  "estado": "FINALIZADO",
+  "flete": 60000,
+  "flete_incluye_iva": false,
+  "flete_pendiente": false,
+  "finanzas": {
+    "modo": "PRODUCTOS",
+    "mercaderia_venta": 1200000,
+    "mercaderia_costo": 500000,
+    "ganancia": 700000,
+    "porcentaje_flete_sobre_venta": 5,
+    "porcentaje_flete_sobre_ganancia": 8.57,
+    "ganancia_despues_del_flete": 640000,
+    "productos": [
+      {
+        "id_producto": 7, "nombre": "Remera", "unidad": "unidad", "cantidad": 100,
+        "costo_unitario": 3000, "precio_venta_unitario": 8000,
+        "subtotal_venta": 800000, "subtotal_costo": 300000,
+        "flete_asignado": 40000, "flete_por_unidad": 400,
+        "ganancia": 500000, "porcentaje_flete_sobre_venta": 5,
+        "porcentaje_flete_sobre_ganancia": 8, "ganancia_despues_del_flete": 460000
+      }
+    ],
+    "actualizado_en": "2026-12-19T19:10:00.000Z",
+    "ediciones": 1
+  }
+}
+```
+
+- `finanzas: null` si el viaje no tiene nada cargado.
+- El flete se REPARTE entre productos según su valor de venta (`flete_asignado`) y
+  se informa por unidad (`flete_por_unidad`: "cuánto flete lleva cada remera").
+- `porcentaje_flete_sobre_ganancia` es `null` si no hay costo o si la ganancia es <= 0.
+- `ganancia` y `mercaderia_costo` son `null` si algún renglón no tiene costo.
+
+### Catálogo de productos (opcional)
+
+| Método | Ruta | Permiso |
+|---|---|---|
+| GET | `/:id/productos` | FINANZAS |
+| POST | `/:id/productos` | FINANZAS |
+| PUT | `/:id/productos/:idProducto` | FINANZAS |
+| DELETE | `/:id/productos/:idProducto` | FINANZAS |
+
+Body: `{ "nombre", "unidad"?, "costo_unitario"?, "precio_venta_unitario"? }` (PUT
+parcial). Nombre único entre los activos de la PyME, sin distinguir mayúsculas ni
+tildes (400 `Ya existe un producto con ese nombre`). DELETE es baja lógica (el
+nombre se puede volver a usar). Suspendida: 403 al crear y editar; borrar se puede.
+
+### Resumen: qué parte del producto es flete
+
+`GET /:id/finanzas?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&agrupar=dia|semana|mes` (FINANZAS).
+Mismas reglas de fechas que analytics (locales, inclusivas; sin nada = el mes
+actual). Entran los viajes FINALIZADOS con finanzas (por fecha programada) y los
+registros importados con valor de mercadería (por su fecha).
+
+```json
+{
+  "rango": { "desde": "2026-12-01", "hasta": "2026-12-31", "agrupar": "semana", "todo": false },
+  "cantidades": { "con_mercaderia": 14, "con_flete": 12, "sin_flete": 2, "importados": 5 },
+  "totales": {
+    "flete": 720000, "mercaderia_venta": 15400000, "porcentaje_flete_sobre_venta": 4.68,
+    "viajes_con_costo": 9, "flete_con_costo": 540000, "mercaderia_venta_con_costo": 11000000,
+    "mercaderia_costo": 6200000, "ganancia": 4800000,
+    "porcentaje_flete_sobre_ganancia": 11.25, "ganancia_despues_del_flete": 4260000
+  },
+  "por_producto": [
+    { "id_producto": 7, "nombre": "Remera", "unidad": "unidad", "viajes": 6, "cantidad": 900,
+      "mercaderia_venta": 7200000, "mercaderia_costo": 2700000, "flete_asignado": 310000,
+      "flete_por_unidad": 344.44, "ganancia": 4500000,
+      "porcentaje_flete_sobre_venta": 4.31, "porcentaje_flete_sobre_ganancia": 6.89,
+      "ganancia_despues_del_flete": 4190000 }
+  ],
+  "por_periodo": [
+    { "etiqueta": "01/12–07/12", "desde": "2026-12-01", "hasta": "2026-12-07",
+      "viajes": 4, "flete": 200000, "mercaderia_venta": 4000000, "porcentaje_flete_sobre_venta": 5 }
+  ],
+  "viajes": [
+    { "tipo": "VIAJE", "id": 345, "fecha": "...", "origen": "...", "destino": "...",
+      "flete": 60000, "flete_pendiente": false, "mercaderia_venta": 1200000, "mercaderia_costo": 500000,
+      "ganancia": 700000, "porcentaje_flete_sobre_venta": 5, "porcentaje_flete_sobre_ganancia": 8.57,
+      "ganancia_despues_del_flete": 640000 }
+  ],
+  "viajes_truncado": false
+}
+```
+
+- El % sobre la venta usa todos los viajes con flete; la ganancia y su % solo
+  los que tienen costo (por eso van `viajes_con_costo` y `flete_con_costo`).
+- `viajes`: hasta 500, del más nuevo al más viejo (`tipo` VIAJE o IMPORTADO; los
+  `sin_flete` salen con `flete_pendiente: true`).
+
+### Exportar a Excel
+
+`GET /:id/exportar?desde=YYYY-MM-DD&hasta=YYYY-MM-DD&importados=true|false` (VER_VIAJES).
+Devuelve el `.xlsx` (no JSON): `Content-Type` de Excel y
+`Content-Disposition: attachment; filename="viajes-fleter-2026-12-19.xlsx"`, más
+`X-Viajes` y `X-Importados` con las cantidades (los tres headers están expuestos
+por CORS). Sin fechas = todos los viajes. Fechas y horas en hora de Buenos Aires.
+
+Hojas: **Viajes** (una fila por viaje: estado, motivo, chofer, patente, origen,
+destino, km y duración estimados y reales, inicio, fin, precio estimado y real,
+flete pagado; con FINANZAS además mercadería, ganancia y porcentajes),
+**Paradas**, **Productos** (solo con FINANZAS) e **Importados** (si hay y no se
+pasa `importados=false`). Más de 5000 viajes en el rango: 400 `Acotá las fechas`.
+Límite: 30 exportaciones por hora por usuario (429).
+
+En web: `fetch` con el token, `res.blob()` y descargar con el nombre del header.
+En mobile: bajar el archivo (expo-file-system con el header Authorization) y
+compartirlo (expo-sharing).
+
+### Importar desde Excel
+
+Para PyMEs que ya tienen su logística en un Excel. Lo importado queda como
+**registros históricos**: se ven en su lista, en el Excel exportado, en el
+resumen de finanzas y en analytics (`importados`), pero son de solo lectura y NO
+son viajes de la app (sin chofer que confirme, sin GPS, sin estado).
+
+Flujo en dos pasos: subir → revisar (y corregir el mapeo) → confirmar.
+
+| Método | Ruta | Permiso |
+|---|---|---|
+| GET | `/:id/importaciones/plantilla` | GESTIONAR_VIAJES (descarga un .xlsx de ejemplo) |
+| POST | `/:id/importaciones` | GESTIONAR_VIAJES (sube el archivo) |
+| GET | `/:id/importaciones` | GESTIONAR_VIAJES (historial, las últimas 50) |
+| GET | `/:id/importaciones/:idImp` | GESTIONAR_VIAJES (vuelve a la revisión) |
+| PUT | `/:id/importaciones/:idImp/mapeo` | GESTIONAR_VIAJES (corrige columnas) |
+| POST | `/:id/importaciones/:idImp/confirmar` | GESTIONAR_VIAJES |
+| DELETE | `/:id/importaciones/:idImp` | GESTIONAR_VIAJES (descarta o deshace) |
+| GET | `/:id/viajes-importados` | VER_VIAJES |
+
+**1. Subir.** `multipart/form-data` con el archivo en el campo `archivo` (y opcional
+`hoja` con el nombre de la hoja). Acepta `.xlsx` y `.csv` (con `;` o `,`, UTF-8 o
+el formato de Excel en español). Hasta 5 MB, 5000 filas y 60 columnas. `.xls`
+viejo: 400 "guardalo como .xlsx". La primera fila con títulos es la de títulos
+(puede haber filas de encabezado arriba). Si el Excel tiene varias hojas, se usa la
+primera con datos y la respuesta trae `hojas` para elegir otra (volver a subir con `hoja`).
+Límite: 20 archivos por hora por usuario. Suspendida: 403.
+
+Las columnas las reconoce una IA (solo ve los títulos y 5 filas de ejemplo; el
+archivo completo no sale del servidor). Si la IA no está disponible, se reconocen
+por los títulos más comunes (`fuente_mapeo: "REGLAS"`). Siempre se pueden corregir.
+
+Respuesta 201 (la revisión):
+
+```json
+{
+  "id_importacion": 3, "estado": "PREVIA", "nombre_archivo": "fletes 2026.xlsx",
+  "hoja": "Fletes", "hojas": ["Resumen", "Fletes"],
+  "fuente_mapeo": "IA", "formato_fecha": "DMY",
+  "filas_total": 120, "filas_validas": 117, "filas_importadas": null, "incluye_montos": true,
+  "mapeo": { "fecha": 0, "hora": null, "origen": 1, "destino": 2, "paradas_intermedias": null,
+             "empresa_logistica": 3, "chofer": 4, "patente": 5, "motivo": null, "descripcion": 8,
+             "distancia_km": null, "flete": 6, "mercaderia_venta": 7, "mercaderia_costo": null,
+             "estado": null, "notas": null },
+  "columnas": [ { "indice": 0, "encabezado": "Fecha", "campos": ["fecha"], "ejemplo": "03/11/2026" } ],
+  "campos": [ { "campo": "fecha", "tipo": "fecha", "descripcion": "...", "requiere_finanzas": false } ],
+  "filas_vacias": 2, "filas_sin_datos": 1, "montos_omitidos": false, "choferes_asociados": 80,
+  "errores_total": 4,
+  "errores": [ { "fila": 15, "campo": "flete", "error": "Pago: \"a convenir\" no es un monto" },
+               { "fila": 40, "campo": null, "error": "La fila no tiene fecha, origen ni destino: no se importa" } ],
+  "muestra": [ { "fila": 2, "fecha": "2026-11-03T03:00:00.000Z", "origen": "...", "destino": "...",
+                 "empresa_logistica": "Expreso Sur", "chofer": "Juan Perez", "id_conductor": 41,
+                 "patente": "AB123CD", "id_vehiculo": 55, "flete": 45000, "mercaderia_venta": 900000,
+                 "extras": { "Remito": "R-0001" } } ]
+}
+```
+
+- `mapeo` = `{ campo: índice de columna | null }`. `columnas` lista TODAS las
+  columnas del archivo con el campo asignado y un ejemplo; `campos`, los campos de
+  Fleter (para armar los selectores). Todo campo es opcional (null si no viene).
+- Campos: `fecha`, `hora`, `origen`, `destino`, `paradas_intermedias`,
+  `empresa_logistica`, `chofer`, `patente`, `motivo`, `descripcion`, `distancia_km`,
+  `flete` (lo que se pagó), `mercaderia_venta` y `mercaderia_costo`
+  (`requiere_finanzas: true`), `estado` (el del sistema anterior), `notas`.
+- Fechas `dd/mm/aaaa` (o `formato_fecha` MDY / YMD), con hora opcional; sin hora
+  = 00:00 de Buenos Aires. Montos `1.234,50`, `$ 45.000`, `1234.5`.
+- Un valor que no se entiende queda en null y suma un error con su fila; la fila
+  se importa igual. Una fila sin fecha, origen ni destino no se importa.
+- Las columnas que no corresponden a ningún campo se guardan en `extras` (nada se pierde).
+- Chofer y patente se buscan entre los choferes vinculados: si coinciden van
+  `id_conductor` / `id_vehiculo` (el texto queda igual).
+- `muestra`: las primeras 20 filas como van a quedar.
+
+**2. Corregir** (opcional): `PUT /:id/importaciones/:idImp/mapeo` con
+`{ "mapeo": { "origen": 1, "destino": 2, ... }, "formato_fecha": "DMY" }` → la
+misma revisión recalculada (`fuente_mapeo: "MANUAL"`). Una columna no puede ir a
+dos campos (salvo `fecha` y `hora`): 400.
+
+**3. Confirmar:** `POST /:id/importaciones/:idImp/confirmar` →
+`{ "id_importacion": 3, "estado": "CONFIRMADA", "filas_importadas": 117, "filas_no_importadas": 1, "errores_total": 4, "montos_omitidos": false }`.
+409 si ya se confirmó o descartó; 400 si no hay columna de fecha, origen ni destino.
+
+**Descartar / deshacer:** `DELETE /:id/importaciones/:idImp` → una PREVIA queda
+DESCARTADA; una CONFIRMADA queda DESHECHA y se borran sus registros
+(`registros_borrados`). Las revisiones sin confirmar se descartan solas a las 24 h.
+
+**Registros importados:** `GET /:id/viajes-importados?desde=&hasta=&id_importacion=&page=&limit=`
+(limit hasta 200) → `{ total, page, limit, registros: [...] }`. Cada registro:
+los campos de arriba + `id_viaje_importado`, `id_importacion`, `importado: true`,
+`estado_original`, `conductor { id_conductor, nombre, apellido }`,
+`vehiculo { id_vehiculo, patente }` y `extras`. `mercaderia_*` solo con FINANZAS.
+
+**Analytics:** `GET /:id/analytics` suma `importados: { total, flete_total, distancia_km_total }`
+del rango (aparte: no se mezclan con los viajes de la app).
 
 ## Convenciones generales
 

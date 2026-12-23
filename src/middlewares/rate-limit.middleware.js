@@ -20,6 +20,8 @@ export const LIMITES = {
   MAPS: { max: 60, ventanaSeg: 600, clave: 'usuario' },
   SERIES: { max: 10, ventanaSeg: 3600, clave: 'usuario' },
   INVITACIONES: { max: 30, ventanaSeg: 3600, clave: 'usuario' },
+  IMPORTAR: { max: 20, ventanaSeg: 3600, clave: 'usuario' },
+  EXPORTAR: { max: 30, ventanaSeg: 3600, clave: 'usuario' },
   SOCKET_IP: { max: 300, ventanaSeg: 60, clave: 'ip' },
   SOCKET_USUARIO: { max: 30, ventanaSeg: 60, clave: 'usuario' },
 };
@@ -119,3 +121,5 @@ export const limitarRegistro = crearLimiter('REGISTRO', { que: 'cuentas creadas 
 export const limitarMaps = crearLimiter('MAPS', { que: 'solicitudes que calculan rutas' });
 export const limitarSeries = crearLimiter('SERIES', { que: 'series creadas' });
 export const limitarInvitaciones = crearLimiter('INVITACIONES', { que: 'invitaciones creadas' });
+export const limitarImportar = crearLimiter('IMPORTAR', { que: 'archivos subidos' });
+export const limitarExportar = crearLimiter('EXPORTAR', { que: 'exportaciones' });

@@ -324,7 +324,10 @@ async function recorrido() {
     "crear la PyME",
   );
   estado.idOrg = org.id_organizacion;
-  check("el creador de la PyME es el dueño (es_dueno, mis_permisos con los 4)", org.es_dueno === true && org.mis_permisos?.length === 4, JSON.stringify(org));
+  // El dueño tiene TODOS los permisos (desde el 19-12-2026 son 5: se sumo FINANZAS).
+  // Se chequean por nombre, no por cantidad, para que un permiso nuevo no rompa esto.
+  const PERMISOS_DUENO = ["VER_VIAJES", "GESTIONAR_VIAJES", "ANALYTICS", "CHOFERES", "FINANZAS"];
+  check("el creador de la PyME es el dueño (es_dueno, mis_permisos con todos)", org.es_dueno === true && PERMISOS_DUENO.every((p) => org.mis_permisos?.includes(p)), JSON.stringify(org));
   const inv = exigir(
     await api(tPyme, "POST", `/api/organizaciones/${org.id_organizacion}/invitaciones`, { tipo: "CHOFER" }),
     201,
@@ -495,6 +498,16 @@ async function recorrido() {
   check('salir en EN_RUTA → 400 "No estas en ninguna parada"', r.status === 400 && /ninguna parada/.test(r.data?.error));
 
   await manejar(sChofer, id, PARADAS[0], PARADAS[1]);
+
+  // ultima_posicion: el detalle de la PyME trae el ultimo ping (el de manejar
+  // termina en la parada 2), para dibujar el camion sin esperar el proximo.
+  r = await api(tPyme, "GET", `${rutaViajes}/${id}`);
+  const up = r.data?.ultima_posicion;
+  check(
+    "detalle de la PyME en curso → ultima_posicion { lat, lng, timestamp } = el último ping",
+    r.status === 200 && up && Math.abs(up.lat - PARADAS[1].lat) < 1e-6 && Math.abs(up.lng - PARADAS[1].lng) < 1e-6 && typeof up.timestamp === "number",
+    JSON.stringify(up),
+  );
 
   r = await api(tChofer, "POST", `/api/viajes/${id}/confirmar-parada`, { id_parada: p3.id_parada, ...PARADAS[2] });
   check('confirmar la 3 salteando la 2 → 400 "Primero tenes que confirmar la parada 2"', r.status === 400 && /parada 2/.test(r.data?.error));

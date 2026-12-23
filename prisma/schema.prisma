@@ -313,6 +313,8 @@ model Conductor {
   vinculos_organizacion VinculoChofer[]
   // Back-relation (Paso 4), NO una columna: la FK vive en series_viaje.
   series                SerieViaje[]
+  // Back-relation (importacion, 19-12-2026), NO una columna.
+  viajes_importados     ViajeImportado[]
 
   @@map("conductores")
 }
@@ -351,20 +353,24 @@ model Organizacion {
   creado_en             DateTime           @default(now())
   actualizado_en        DateTime           @updatedAt
 
-  miembros           MiembroOrganizacion[]
-  invitaciones       Invitacion[]
-  choferes           VinculoChofer[]
+  miembros              MiembroOrganizacion[]
+  invitaciones          Invitacion[]
+  choferes              VinculoChofer[]
   // Back-relation, NO una columna: la FK vive en viajes.id_organizacion.
-  viajes             Viaje[]
+  viajes                Viaje[]
   // Back-relations (Paso 4), NO columnas.
-  lugares            Lugar[]
-  series             SerieViaje[]
+  lugares               Lugar[]
+  series                SerieViaje[]
   // Back-relation (Dueño y permisos), NO una columna.
-  historial_permisos HistorialPermisoOrganizacion[]
+  historial_permisos    HistorialPermisoOrganizacion[]
   // Back-relation (notificaciones, 27-11-2026), NO una columna.
-  alertas            AlertaOrganizacion[]
+  alertas               AlertaOrganizacion[]
   // Back-relation (suscripcion, 07-12-2026), NO una columna.
   historial_suscripcion HistorialSuscripcion[]
+  // Back-relations (finanzas e importacion, 19-12-2026), NO columnas.
+  productos             ProductoCatalogo[]
+  importaciones         Importacion[]
+  viajes_importados     ViajeImportado[]
 
   @@map("organizaciones")
 }
@@ -689,6 +695,8 @@ model Vehiculo {
   conductor_vehiculos   ConductorVehiculo[]
   condiciones           CondicionVehiculo[]
   viajes                Viaje[]
+  // Back-relation (importacion, 19-12-2026), NO una columna.
+  viajes_importados     ViajeImportado[]
 
   @@map("vehiculos")
 }
@@ -908,6 +916,9 @@ model Viaje {
   precio_pagado       PrecioPagadoViaje?
   // Back-relation (notificaciones, 27-11-2026), NO una columna.
   alertas             AlertaOrganizacion[]
+  // Back-relations (finanzas, 19-12-2026), NO columnas.
+  finanzas            FinanzasViaje?
+  productos           ProductoViaje[]
 
   @@index([id_organizacion, estado])
   // Analytics: PyME + rango de fecha_programada (bounds UTC, sargable).
@@ -1178,4 +1189,150 @@ model AlertaVista {
   @@id([id_alerta, id_usuario])
   @@index([id_usuario])
   @@map("alertas_vistas")
+}
+
+// ─────────────────────────────────────────────
+// FINANZAS (19-12-2026): la plata que mueve cada viaje, para saber que parte del
+// producto es flete. Solo la ven y la cargan el dueño y los miembros con el
+// permiso FINANZAS; el chofer nunca. Tablas APARTE de viajes a proposito: una
+// fila cruda de Viaje (que algunos serializadores spreadean) nunca la lleva.
+// Montos en pesos (Float, redondeados a 2 decimales al escribir). Ver
+// "Finanzas" en CLAUDE.md.
+// ─────────────────────────────────────────────
+
+// Catalogo de productos de la PyME (opcional; como los lugares guardados).
+// Nombre unico entre los ACTIVOS (advisory lock, no constraint). Borrar = soft.
+model ProductoCatalogo {
+  id_producto           Int       @id @default(autoincrement())
+  id_organizacion       Int
+  nombre                String
+  unidad                String?
+  costo_unitario        Float?
+  precio_venta_unitario Float?
+  activo                Boolean   @default(true)
+  id_creador            Int
+  fecha_baja            DateTime?
+  baja_por_id_usuario   Int?
+  creado_en             DateTime  @default(now())
+  actualizado_en        DateTime  @updatedAt
+
+  organizacion Organizacion    @relation(fields: [id_organizacion], references: [id_organizacion], onDelete: Cascade)
+  renglones    ProductoViaje[]
+
+  @@index([id_organizacion, activo])
+  @@map("productos")
+}
+
+// 1:1 con el viaje. modo (TEXT validado en finanzas-reglas.js): TOTAL = la PyME
+// carga dos montos (venta y costo de toda la carga); PRODUCTOS = los montos son
+// la suma de los renglones de productos_viaje.
+model FinanzasViaje {
+  id_viaje         Int      @id
+  modo             String
+  mercaderia_venta Float?
+  mercaderia_costo Float?
+  id_usuario       Int
+  creado_en        DateTime @default(now())
+  actualizado_en   DateTime @updatedAt
+  ediciones        Int      @default(0)
+
+  viaje Viaje @relation(fields: [id_viaje], references: [id_viaje], onDelete: Cascade)
+
+  @@map("finanzas_viaje")
+}
+
+// Renglones de productos de un viaje (modo PRODUCTOS). nombre / unidad / precios
+// son COPIA del catalogo al cargarlos (snapshot): editar el producto despues no
+// cambia viajes cargados.
+model ProductoViaje {
+  id_renglon            Int     @id @default(autoincrement())
+  id_viaje              Int
+  orden                 Int
+  id_producto           Int?
+  nombre                String
+  unidad                String?
+  cantidad              Float
+  costo_unitario        Float?
+  precio_venta_unitario Float
+
+  viaje    Viaje             @relation(fields: [id_viaje], references: [id_viaje], onDelete: Cascade)
+  producto ProductoCatalogo? @relation(fields: [id_producto], references: [id_producto], onDelete: SetNull)
+
+  @@index([id_viaje, orden])
+  @@index([id_producto])
+  @@map("productos_viaje")
+}
+
+// ─────────────────────────────────────────────
+// IMPORTACION DE EXCEL (19-12-2026). Una importacion se sube (PREVIA, con las
+// filas crudas en `datos`), se revisa / corrige el mapeo y se CONFIRMA (crea los
+// registros) o se DESCARTA; una CONFIRMADA se puede DESHACER (borra sus
+// registros). estado y fuente_mapeo son TEXT validados en el codigo.
+// ─────────────────────────────────────────────
+model Importacion {
+  id_importacion   Int       @id @default(autoincrement())
+  id_organizacion  Int
+  id_usuario       Int
+  nombre_archivo   String
+  hoja             String?
+  estado           String
+  fuente_mapeo     String
+  mapeo            Json
+  formato_fecha    String?
+  encabezados      Json
+  datos            Json?
+  filas_total      Int
+  filas_validas    Int
+  filas_importadas Int?
+  incluye_montos   Boolean
+  creado_en        DateTime  @default(now())
+  confirmada_en    DateTime?
+  cerrada_en       DateTime?
+  cerrada_por      Int?
+
+  organizacion Organizacion     @relation(fields: [id_organizacion], references: [id_organizacion], onDelete: Cascade)
+  registros    ViajeImportado[]
+
+  @@index([id_organizacion, creado_en])
+  @@map("importaciones")
+}
+
+// Registro HISTORICO que vino de un Excel: no paso por la app (sin GPS, sin
+// chofer que confirme), es de solo lectura y no entra al ciclo del viaje.
+// Todo nullable: se guarda lo que traia el archivo. Las direcciones son texto
+// (sin geocoding). extras = las columnas del archivo que no corresponden a
+// ningun campo de Fleter, tal cual ({ encabezado: valor }).
+model ViajeImportado {
+  id_viaje_importado  Int       @id @default(autoincrement())
+  id_organizacion     Int
+  id_importacion      Int
+  fila                Int
+  fecha               DateTime?
+  origen              String?
+  destino             String?
+  paradas_intermedias String?
+  empresa_logistica   String?
+  chofer              String?
+  id_conductor        Int?
+  patente             String?
+  id_vehiculo         Int?
+  motivo              String?
+  descripcion         String?
+  distancia_km        Float?
+  estado_original     String?
+  notas               String?
+  flete               Float?
+  mercaderia_venta    Float?
+  mercaderia_costo    Float?
+  extras              Json?
+  creado_en           DateTime  @default(now())
+
+  organizacion Organizacion @relation(fields: [id_organizacion], references: [id_organizacion], onDelete: Cascade)
+  importacion  Importacion  @relation(fields: [id_importacion], references: [id_importacion], onDelete: Cascade)
+  conductor    Conductor?   @relation(fields: [id_conductor], references: [id_conductor], onDelete: SetNull)
+  vehiculo     Vehiculo?    @relation(fields: [id_vehiculo], references: [id_vehiculo], onDelete: SetNull)
+
+  @@index([id_organizacion, fecha])
+  @@index([id_importacion])
+  @@map("viajes_importados")
 }

@@ -345,16 +345,32 @@ export async function obtenerAnalytics({ io = null, id_organizacion, query, conD
   const { ini, fin } = rango;
   const iniConsulta = rango.anterior ? rango.anterior.ini : ini;
 
-  const [resumen, porDia, agrupaciones, fletes, alertas] = await Promise.all([
+  const [resumen, porDia, agrupaciones, fletes, alertas, importados] = await Promise.all([
     prisma.$queryRaw(sqlResumen({ id_organizacion, ini, fin, iniConsulta, tarde, muyTarde, limiteFeedback })),
     prisma.$queryRaw(sqlPorDia({ id_organizacion, ini, fin })),
     prisma.$queryRaw(sqlAgrupaciones({ id_organizacion, ini, fin })),
     prisma.$queryRaw(sqlFletes({ id_organizacion, ini, fin, conDetalle })),
     resumenAlertas(id_organizacion, ini, fin),
+    // Registros historicos que vinieron de un Excel (importacion, 19-12-2026):
+    // aparte, no se mezclan con los viajes de la app (no tienen estado, GPS ni
+    // puntualidad). Por su fecha; ORM (sin SQL crudo de fechas).
+    prisma.viajeImportado.aggregate({
+      where: { id_organizacion, fecha: { gte: ini, lt: fin } },
+      _count: { _all: true },
+      _sum: { flete: true, distancia_km: true },
+    }),
   ]);
 
   // Alertas del rango (tarjeta "Servicio" de web), por la fecha de la alerta.
   // ultimo_viaje_alertado trae un id_viaje: solo con VER_VIAJES (como los fletes).
   if (!conDetalle) delete alertas.ultimo_viaje_alertado;
-  return { ...armarAnalytics({ id_organizacion, rango, resumen, porDia, agrupaciones, fletes }), alertas };
+  return {
+    ...armarAnalytics({ id_organizacion, rango, resumen, porDia, agrupaciones, fletes }),
+    alertas,
+    importados: {
+      total: importados._count._all,
+      flete_total: importados._sum.flete == null ? 0 : Math.round(importados._sum.flete * 100) / 100,
+      distancia_km_total: importados._sum.distancia_km == null ? 0 : Math.round(importados._sum.distancia_km * 100) / 100,
+    },
+  };
 }

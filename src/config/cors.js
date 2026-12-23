@@ -56,7 +56,8 @@ export function configurarCors(env = process.env) {
       origin: lista ? (origin, cb) => cb(null, permitido(origin)) : '*',
       maxAge: 600,
       // Sin exponerlos, el front web no puede leer Retry-After ni los RateLimit.
-      exposedHeaders: ['Retry-After', 'RateLimit', 'RateLimit-Policy'],
+      // Content-Disposition: el nombre del .xlsx de exportar / plantilla.
+      exposedHeaders: ['Retry-After', 'RateLimit', 'RateLimit-Policy', 'Content-Disposition', 'X-Viajes', 'X-Importados'],
     },
   };
 }
